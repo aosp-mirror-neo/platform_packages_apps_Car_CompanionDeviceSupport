@@ -43,9 +43,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.android.connecteddevice.model.AssociatedDevice;
 import com.google.android.connecteddevice.model.StartAssociationResponse;
 import com.google.android.connecteddevice.ui.AssociatedDeviceDetails;
+import com.google.android.connecteddevice.ui.AssociatedDeviceDetails.ConnectionState;
 import com.google.android.connecteddevice.ui.AssociatedDeviceViewModel;
 import com.google.android.connecteddevice.ui.AssociatedDeviceViewModel.AssociationState;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import org.junit.After;
 import org.junit.Before;
@@ -273,6 +275,78 @@ public final class AssociationBaseActivityTest {
     assertThat(
             activity.getSupportFragmentManager().findFragmentByTag(COMPANION_LANDING_FRAGMENT_TAG))
         .isNull();
+  }
+
+  @Test
+  public void suwSetupProfile_completedBeforeDeviceAdded_doesNotRestartAssociation() {
+    TestSetupWizardAssociationActivity activity =
+        launchActivity(/* isSetupProfileAssociation= */ true);
+
+    isServiceConnected.setValue(true);
+    associationState.setValue(AssociationState.STARTING);
+    associationState.setValue(AssociationState.STARTED);
+    shadowOf(getMainLooper()).idle();
+    Fragment landingFragment =
+        activity.getSupportFragmentManager().findFragmentByTag(COMPANION_LANDING_FRAGMENT_TAG);
+    assertThat(landingFragment).isInstanceOf(CompanionQrCodeLandingFragment.class);
+    verify(mockViewModel, times(1)).startAssociation();
+
+    // Association completes before onAssociatedDeviceAdded populates associatedDevicesDetails.
+    associationState.setValue(AssociationState.COMPLETED);
+    shadowOf(getMainLooper()).idle();
+
+    verify(mockViewModel, never()).resetAssociationState();
+
+    // Subsequent empty device-list updates (even if state resets to NONE) or direct start requests
+    // must not wipe the UI or restart association in this SUW setup profile session.
+    associationState.setValue(AssociationState.NONE);
+    associatedDevicesDetails.setValue(new ArrayList<>());
+    activity.startAssociation();
+    shadowOf(getMainLooper()).idle();
+
+    assertThat(activity.getSupportFragmentManager().findFragmentById(R.id.fragment_container))
+        .isSameInstanceAs(landingFragment);
+    verify(mockViewModel, times(1)).startAssociation();
+  }
+
+  @Test
+  public void suwSetupProfile_completedAfterDeviceAdded_resetsAssociationState() {
+    TestSetupWizardAssociationActivity activity =
+        launchActivity(/* isSetupProfileAssociation= */ true);
+
+    isServiceConnected.setValue(true);
+    AssociatedDevice device =
+        new AssociatedDevice(
+            "test_device_id",
+            "test_address",
+            "TestPhone",
+            /* isConnectionEnabled= */ true);
+    associatedDevicesDetails.setValue(
+        Collections.singletonList(new AssociatedDeviceDetails(device, ConnectionState.CONNECTED)));
+    shadowOf(getMainLooper()).idle();
+
+    associationState.setValue(AssociationState.COMPLETED);
+    shadowOf(getMainLooper()).idle();
+
+    assertThat(
+            activity.getSupportFragmentManager().findFragmentByTag(COMPANION_LANDING_FRAGMENT_TAG))
+        .isNull();
+    verify(mockViewModel, times(1)).resetAssociationState();
+  }
+
+  @Test
+  public void suwNonSetupProfile_completedBeforeDeviceAdded_doesNotResetState() {
+    TestSetupWizardAssociationActivity activity =
+        launchActivity(/* isSetupProfileAssociation= */ false);
+
+    isServiceConnected.setValue(true);
+    associationState.setValue(AssociationState.COMPLETED);
+    associatedDevicesDetails.setValue(new ArrayList<>());
+    shadowOf(getMainLooper()).idle();
+
+    assertThat(activity.isFinishing()).isFalse();
+    verify(mockViewModel, never()).resetAssociationState();
+    verify(mockViewModel, never()).startAssociation();
   }
 
   private TestSetupWizardAssociationActivity launchActivity(boolean isSetupProfileAssociation) {

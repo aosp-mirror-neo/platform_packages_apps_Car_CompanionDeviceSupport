@@ -29,9 +29,10 @@ package com.google.android.connecteddevice.api.external;
  * and the value needs to be appropriately incremented.
  *
  * Next transaction value: 3
+ *
+ * <p>See {@code third_party/java_src/android_libs/connecteddevice/java/com/google/android/connecteddevice/api/external/README.md}
+ * for modification rules.
  */
-// TODO Link to the internal documentation on rules for modifying
-// this class.
 oneway interface ISafeDeviceCallback {
     /**
      * Triggered when secure channel has been established on a device.

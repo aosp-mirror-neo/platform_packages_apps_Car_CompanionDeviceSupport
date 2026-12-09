@@ -51,6 +51,7 @@ import com.google.android.connecteddevice.model.AssociatedDevice;
 import com.google.android.connecteddevice.model.TransportProtocols;
 import com.google.android.connecteddevice.ui.AssociatedDeviceDetails;
 import com.google.android.connecteddevice.ui.AssociatedDeviceViewModel;
+import com.google.android.connecteddevice.ui.AssociatedDeviceViewModel.AssociationState;
 import com.google.android.connecteddevice.ui.AssociatedDeviceViewModelFactory;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
@@ -78,6 +79,7 @@ public abstract class AssociationBaseActivity extends FragmentActivity {
   private boolean isPassengerEnabled = false;
   protected boolean isStartedForSuw = false;
   protected boolean isStartedForSetupProfile = false;
+  private boolean hasCompletedAssociation = false;
   private boolean pendingAssociationAfterPerms = false;
   private ActivityResultLauncher<String[]> requestPermissionLauncher;
 
@@ -131,6 +133,10 @@ public abstract class AssociationBaseActivity extends FragmentActivity {
               logd(TAG, "All permissions have been granted.");
               if (pendingAssociationAfterPerms) {
                 pendingAssociationAfterPerms = false;
+                if (isStartedForSetupProfile && hasCompletedAssociation) {
+                  logi(TAG, "Association already completed in setup profile flow. Ignored.");
+                  return;
+                }
                 model.startAssociation();
               }
             });
@@ -190,6 +196,10 @@ public abstract class AssociationBaseActivity extends FragmentActivity {
   /** Performs permission checks and starts association flow. */
   void startAssociation() {
     logd(TAG, "Starting association.");
+    if (isStartedForSetupProfile && hasCompletedAssociation) {
+      logi(TAG, "Association already completed in setup profile flow. Ignored.");
+      return;
+    }
     if (pendingAssociationAfterPerms) {
       logd(TAG, "Pending on user grant permission, ignore start association request.");
       return;
@@ -259,8 +269,8 @@ public abstract class AssociationBaseActivity extends FragmentActivity {
                   }
                   break;
                 case COMPLETED:
-                  model.resetAssociationState();
                   if (isStartedForSetupProfile) {
+                    hasCompletedAssociation = true;
                     runOnUiThread(
                         () ->
                             Toast.makeText(
@@ -268,6 +278,16 @@ public abstract class AssociationBaseActivity extends FragmentActivity {
                                     getString(R.string.continue_setup_toast_text),
                                     Toast.LENGTH_SHORT)
                                 .show());
+                  }
+
+                  // Only reset immediately if the associated device list is already populated.
+                  // Otherwise onAssociatedDeviceAdded() will reset the state after adding the
+                  // device, preventing a transient empty-list emission from restarting
+                  // association.
+                  List<AssociatedDeviceDetails> completedDevicesDetails =
+                      model.getAssociatedDevicesDetails().getValue();
+                  if (completedDevicesDetails != null && !completedDevicesDetails.isEmpty()) {
+                    model.resetAssociationState();
                   }
                   break;
                 case ERROR:
@@ -449,6 +469,13 @@ public abstract class AssociationBaseActivity extends FragmentActivity {
   }
 
   private void handleEmptyDeviceList() {
+    if (hasCompletedAssociation
+        || (model != null
+            && model.getAssociationState().getValue() == AssociationState.COMPLETED)) {
+      logd(TAG, "Association has already completed; ignoring empty device list.");
+      return;
+    }
+
     logd(TAG, "No associated device, showing landing screen.");
     if (isStartedForSetupProfile) {
       logd(TAG, "SUW setup profile flow: showing loading screen and starting association.");

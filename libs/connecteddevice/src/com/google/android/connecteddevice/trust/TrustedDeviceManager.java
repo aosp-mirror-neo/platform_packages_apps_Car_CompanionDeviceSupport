@@ -167,13 +167,9 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
 
   @CallSuper
   void cleanup() {
-    initiatedOnDevice = false;
-    pendingToken = null;
-    pendingDevice = null;
+    completeEnrollment();
     pendingCredentials = null;
     pendingUnlockDeviceId.set(null);
-    pendingHandle = null;
-    isWaitingForCredentialSetUp.set(false);
     trustedDeviceFeature.stop();
     remoteDeviceAssociationCallbacks.kill();
     remoteTrustedDeviceCallbacks.kill();
@@ -186,15 +182,10 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
     pendingDevice = device;
     pendingToken = new PendingToken(ActivityManager.getCurrentUser(), token);
 
-    notifyRemoteCallbackList(
+    notifyRemoteCallbacks(
         remoteEnrollmentNotificationCallbacks,
-        callback -> {
-          try {
-            callback.onTrustedDeviceEnrollmentNotificationRequest(initiatedOnDevice);
-          } catch (RemoteException e) {
-            loge(TAG, "Failed to notify the enrollment notification request.");
-          }
-        });
+        callback -> callback.onTrustedDeviceEnrollmentNotificationRequest(initiatedOnDevice),
+        "Failed to notify the enrollment notification request.");
   }
 
   private void addEscrowToken() {
@@ -291,14 +282,10 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
     logd(TAG, "Escrow token has been successfully added.");
     pendingHandle = new PendingHandle(userId, handle);
 
-    notifyRemoteEnrollmentCallbacks(
-        callback -> {
-          try {
-            callback.onValidateCredentialsRequest();
-          } catch (RemoteException e) {
-            loge(TAG, "Error while requesting credential validation.", e);
-          }
-        });
+    notifyRemoteCallbacks(
+        remoteEnrollmentCallbacks,
+        ITrustedDeviceEnrollmentCallback::onValidateCredentialsRequest,
+        "Error while requesting credential validation.");
   }
 
   /**
@@ -412,14 +399,10 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
         "Request to process enrollment on insecure device. "
             + "Notifying callbacks of secure device request.");
     isWaitingForCredentialSetUp.set(true);
-    notifyRemoteEnrollmentCallbacks(
-        callback -> {
-          try {
-            callback.onSecureDeviceRequest();
-          } catch (RemoteException e) {
-            loge(TAG, "Error notifying callbacks of secure device request.", e);
-          }
-        });
+    notifyRemoteCallbacks(
+        remoteEnrollmentCallbacks,
+        ITrustedDeviceEnrollmentCallback::onSecureDeviceRequest,
+        "Error notifying callbacks of secure device request.");
   }
 
   @Override
@@ -429,8 +412,7 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
       logd(TAG, "Removing added token.");
       removeEscrowToken(pendingHandle.handle, pendingHandle.userId);
     }
-    resetEnrollmentFields();
-    initiatedOnDevice = false;
+    completeEnrollment();
   }
 
   @Override
@@ -586,15 +568,10 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
     logd(TAG, "Removing hashed token for device " + entity.id + ".");
     database.removeTrustedDeviceHashedToken(entity.id);
     sendStateDisabledMessage(entity.id);
-    notifyRemoteCallbackList(
+    notifyRemoteCallbacks(
         remoteTrustedDeviceCallbacks,
-        callback -> {
-          try {
-            callback.onTrustedDeviceRemoved(entity.toTrustedDevice());
-          } catch (RemoteException e) {
-            loge(TAG, "Failed to notify that a trusted device has been removed.", e);
-          }
-        });
+        callback -> callback.onTrustedDeviceRemoved(entity.toTrustedDevice()),
+        "Failed to notify that a trusted device has been removed.");
   }
 
   /**
@@ -742,8 +719,8 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
       notifyEnrollmentError(TRUSTED_DEVICE_ERROR_UNKNOWN);
       return;
     }
-    byte[] hashedToken =
-        hashToken(pendingToken.escrowToken, UUID.fromString(pendingDevice.getDeviceId()));
+    String deviceId = pendingDevice.getDeviceId();
+    byte[] hashedToken = hashToken(pendingToken.escrowToken, UUID.fromString(deviceId));
     if (hashedToken == null) {
       loge(TAG, "Unable to hash pending token. Aborting enrollment.");
       notifyEnrollmentError(TRUSTED_DEVICE_ERROR_UNKNOWN);
@@ -756,9 +733,17 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
             + "persisting trusted device record.");
 
     trustedDeviceFeature.sendMessageSecurely(pendingDevice, createHandleMessage(handle));
+    persistTrustedDevice(deviceId, userId, handle, hashedToken);
+    completeEnrollment();
 
-    String deviceId = pendingDevice.getDeviceId();
+    TrustedDevice trustedDevice = new TrustedDevice(deviceId, userId, handle);
+    notifyRemoteCallbacks(
+        remoteTrustedDeviceCallbacks,
+        callback -> callback.onTrustedDeviceAdded(trustedDevice),
+        "Failed to notify that enrollment completed successfully.");
+  }
 
+  private void persistTrustedDevice(String deviceId, int userId, long handle, byte[] hashedToken) {
     TrustedDeviceEntity entity = new TrustedDeviceEntity(deviceId, userId, handle);
     TrustedDeviceTokenEntity tokenEntity =
         new TrustedDeviceTokenEntity(deviceId, ByteUtils.byteArrayToHexString(hashedToken));
@@ -767,19 +752,6 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
           database.removeFeatureState(deviceId);
           database.addOrReplaceTrustedDevice(entity);
           database.addOrReplaceTrustedDeviceHashedToken(tokenEntity);
-        });
-
-    completeEnrollment();
-
-    TrustedDevice trustedDevice = new TrustedDevice(deviceId, userId, handle);
-    notifyRemoteCallbackList(
-        remoteTrustedDeviceCallbacks,
-        callback -> {
-          try {
-            callback.onTrustedDeviceAdded(trustedDevice);
-          } catch (RemoteException e) {
-            loge(TAG, "Failed to notify that enrollment completed successfully.", e);
-          }
         });
   }
 
@@ -896,12 +868,27 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
   }
 
   void notifyEnrollmentError(@TrustedDeviceConstants.TrustedDeviceError int error) {
-    notifyRemoteEnrollmentCallbacks(
+    notifyRemoteCallbacks(
+        remoteEnrollmentCallbacks,
+        callback -> callback.onTrustedDeviceEnrollmentError(error),
+        "Error while notifying enrollment error.");
+  }
+
+  private interface RemoteCallbackConsumer<T extends IInterface> {
+    void accept(T callback) throws RemoteException;
+  }
+
+  private <T extends IInterface> void notifyRemoteCallbacks(
+      RemoteCallbackList<T> remoteCallbackList,
+      RemoteCallbackConsumer<T> action,
+      String errorMessage) {
+    notifyRemoteCallbackList(
+        remoteCallbackList,
         callback -> {
           try {
-            callback.onTrustedDeviceEnrollmentError(error);
+            action.accept(callback);
           } catch (RemoteException e) {
-            loge(TAG, "Error while notifying enrollment error.", e);
+            loge(TAG, errorMessage, e);
           }
         });
   }
@@ -946,49 +933,36 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
         });
   }
 
+  private static byte[] createTrustedDeviceMessage(MessageType type, @Nullable ByteString payload) {
+    TrustedDeviceMessage.Builder builder =
+        TrustedDeviceMessage.newBuilder().setVersion(TRUSTED_DEVICE_MESSAGE_VERSION).setType(type);
+    if (payload != null) {
+      builder.setPayload(payload);
+    }
+    return builder.build().toByteArray();
+  }
+
   private static byte[] createAcknowledgmentMessage() {
-    return TrustedDeviceMessage.newBuilder()
-        .setVersion(TRUSTED_DEVICE_MESSAGE_VERSION)
-        .setType(MessageType.ACK)
-        .build()
-        .toByteArray();
+    return createTrustedDeviceMessage(MessageType.ACK, /* payload= */ null);
   }
 
   private static byte[] createHandleMessage(long handle) {
-    return TrustedDeviceMessage.newBuilder()
-        .setVersion(TRUSTED_DEVICE_MESSAGE_VERSION)
-        .setType(MessageType.HANDLE)
-        .setPayload(ByteString.copyFrom(ByteUtils.longToBytes(handle)))
-        .build()
-        .toByteArray();
+    return createTrustedDeviceMessage(
+        MessageType.HANDLE, ByteString.copyFrom(ByteUtils.longToBytes(handle)));
   }
 
   private static byte[] createStartEnrollmentMessage() {
-    return TrustedDeviceMessage.newBuilder()
-        .setVersion(TRUSTED_DEVICE_MESSAGE_VERSION)
-        .setType(MessageType.START_ENROLLMENT)
-        .build()
-        .toByteArray();
+    return createTrustedDeviceMessage(MessageType.START_ENROLLMENT, /* payload= */ null);
   }
 
   @NonNull
   private static byte[] createDisabledStateSyncMessage() {
     TrustedDeviceState state = TrustedDeviceState.newBuilder().setEnabled(false).build();
-
-    return TrustedDeviceMessage.newBuilder()
-        .setVersion(TrustedDeviceManager.TRUSTED_DEVICE_MESSAGE_VERSION)
-        .setType(MessageType.STATE_SYNC)
-        .setPayload(state.toByteString())
-        .build()
-        .toByteArray();
+    return createTrustedDeviceMessage(MessageType.STATE_SYNC, state.toByteString());
   }
 
   private static byte[] createUnlockRequestMessage() {
-    return TrustedDeviceMessage.newBuilder()
-        .setVersion(TRUSTED_DEVICE_MESSAGE_VERSION)
-        .setType(MessageType.UNLOCK_REQUEST)
-        .build()
-        .toByteArray();
+    return createTrustedDeviceMessage(MessageType.UNLOCK_REQUEST, /* payload= */ null);
   }
 
   @VisibleForTesting
@@ -1054,15 +1028,10 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
   // from a clean slate; no matter it is initiated from the mobile side or the HU side and if there
   // was previously an incomplete attempt and no matter the new attempt.
   private void prepareForEnrollment() {
-    notifyRemoteCallbackList(
+    notifyRemoteCallbacks(
         remoteEnrollmentCallbacks,
-        callback -> {
-          try {
-            callback.onEscrowTokenReceived();
-          } catch (RemoteException e) {
-            loge(TAG, "Failed to notify the escrow token received event.");
-          }
-        });
+        ITrustedDeviceEnrollmentCallback::onEscrowTokenReceived,
+        "Failed to notify the escrow token received event.");
     resetEnrollmentFields();
   }
 
@@ -1078,30 +1047,21 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
 
     logd(TAG, "Disconnected during enrollment, abort enrollment.");
     notifyEnrollmentError(TRUSTED_DEVICE_ERROR_DISCONNECTED_DURING_ENROLLMENT);
-    notifyRemoteCallbackList(
+    notifyRemoteCallbacks(
         remoteEnrollmentNotificationCallbacks,
-        callback -> {
-          try {
-            callback.onTrustedDeviceEnrollmentNotificationCancellation();
-          } catch (RemoteException e) {
-            loge(TAG, "Failed to notify the enrollment notification request.");
-          }
-        });
+        IOnTrustedDeviceEnrollmentNotificationCallback
+            ::onTrustedDeviceEnrollmentNotificationCancellation,
+        "Failed to notify the enrollment notification request.");
   }
 
   private final TrustedDeviceFeature.AssociatedDeviceCallback associatedDeviceCallback =
       new TrustedDeviceFeature.AssociatedDeviceCallback() {
         @Override
         public void onAssociatedDeviceAdded(AssociatedDevice device) {
-          notifyRemoteCallbackList(
+          notifyRemoteCallbacks(
               remoteDeviceAssociationCallbacks,
-              callback -> {
-                try {
-                  callback.onAssociatedDeviceAdded(device);
-                } catch (RemoteException e) {
-                  loge(TAG, "Failed to notify that an associated device has been added.", e);
-                }
-              });
+              callback -> callback.onAssociatedDeviceAdded(device),
+              "Failed to notify that an associated device has been added.");
         }
 
         @Override
@@ -1110,38 +1070,24 @@ public class TrustedDeviceManager extends ITrustedDeviceManager.Stub {
           if (devices.isEmpty()) {
             return;
           }
-          TrustedDevice deviceToRemove = null;
           for (TrustedDevice trustedDevice : devices) {
             if (trustedDevice.getDeviceId().equals(device.getId())) {
-              deviceToRemove = trustedDevice;
+              removeTrustedDevice(trustedDevice);
               break;
             }
           }
-          if (deviceToRemove != null) {
-            removeTrustedDevice(deviceToRemove);
-          }
-          notifyRemoteCallbackList(
+          notifyRemoteCallbacks(
               remoteDeviceAssociationCallbacks,
-              callback -> {
-                try {
-                  callback.onAssociatedDeviceRemoved(device);
-                } catch (RemoteException e) {
-                  loge(TAG, "Failed to notify that an associated device has been " + "removed.", e);
-                }
-              });
+              callback -> callback.onAssociatedDeviceRemoved(device),
+              "Failed to notify that an associated device has been removed.");
         }
 
         @Override
         public void onAssociatedDeviceUpdated(AssociatedDevice device) {
-          notifyRemoteCallbackList(
+          notifyRemoteCallbacks(
               remoteDeviceAssociationCallbacks,
-              callback -> {
-                try {
-                  callback.onAssociatedDeviceUpdated(device);
-                } catch (RemoteException e) {
-                  loge(TAG, "Failed to notify that an associated device has been " + "updated.", e);
-                }
-              });
+              callback -> callback.onAssociatedDeviceUpdated(device),
+              "Failed to notify that an associated device has been updated.");
         }
       };
 

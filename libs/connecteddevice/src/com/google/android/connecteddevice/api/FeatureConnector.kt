@@ -45,12 +45,14 @@ import com.google.protobuf.ByteString
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Class for establishing and maintaining a connection between external features and the companion
  * device platform.
+ *
+ * Callers must invoke [connect] to initialize [callback] and bind to the platform before calling
+ * any other methods on this connector.
  *
  * @param context [Context] of the hosting process.
  * @param featureId Identifier of the feature that is running this connector.
@@ -74,6 +76,12 @@ class FeatureConnector(
 
   private val queryIdGenerator = QueryIdGenerator()
 
+  /**
+   * [SafeConnector.Callback] for connection events.
+   *
+   * Initialized by [connect]; callers must call [connect] before invoking other methods on this
+   * connector.
+   */
   override lateinit var callback: SafeConnector.Callback
 
   override val isConnected: Boolean
@@ -181,6 +189,11 @@ class FeatureConnector(
       }
     }
 
+  /**
+   * Establishes a connection to the companion platform and initializes [callback].
+   *
+   * Must be called before other methods on this connector can function.
+   */
   override fun connect(callback: SafeConnector.Callback) {
     logd("Initiating connection to companion platform and initializing callback.")
     this.callback = callback
@@ -428,17 +441,5 @@ class FeatureConnector(
     private val BIND_RETRY_DURATION = Duration.ofSeconds(1)
 
     @VisibleForTesting internal const val MAX_BIND_ATTEMPTS = 3
-
-    // TODO Move this (and QueryIdGenerator in CompanionConnector) to its own internal class.
-    /** A generator of unique IDs for queries. */
-    private class QueryIdGenerator {
-      private val messageId = AtomicInteger(0)
-
-      fun next(): Int {
-        val current = messageId.getAndIncrement()
-        messageId.compareAndSet(Int.MAX_VALUE, 0)
-        return current
-      }
-    }
   }
 }

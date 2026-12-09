@@ -97,9 +97,9 @@ constructor(
 
   @VisibleForTesting internal val associationPendingDeviceId = AtomicReference<UUID?>(null)
 
-  private val associatedDevices = mutableListOf<AssociatedDevice>()
-  private val driverDevices = mutableListOf<AssociatedDevice>()
-  private val passengerDevices = mutableListOf<AssociatedDevice>()
+  @Volatile private var associatedDevices: List<AssociatedDevice> = emptyList()
+  @Volatile private var driverDevices: List<AssociatedDevice> = emptyList()
+  @Volatile private var passengerDevices: List<AssociatedDevice> = emptyList()
 
   @VisibleForTesting internal val disconnectRequestedDevices = mutableMapOf<UUID, Job>()
 
@@ -130,10 +130,12 @@ constructor(
     }
 
   override val connectedDevices: List<ConnectedDevice>
-    get() =
-      connectedRemoteDevices.values
+    get() {
+      val currentAssociatedDevices = associatedDevices
+      val currentDriverDevices = driverDevices
+      return connectedRemoteDevices.values
         .filter { device ->
-          val associatedDevice = associatedDevices.firstOrNull {
+          val associatedDevice = currentAssociatedDevices.firstOrNull {
             it.id == device.deviceId.toString()
           }
           val associated = associatedDevice != null
@@ -144,10 +146,10 @@ constructor(
           associated
         }
         .map { device ->
-          val associatedDevice = associatedDevices.firstOrNull {
+          val associatedDevice = currentAssociatedDevices.firstOrNull {
             it.id == device.deviceId.toString()
           }
-          val belongsToDriver = driverDevices.any { it.id == device.deviceId.toString() }
+          val belongsToDriver = currentDriverDevices.any { it.id == device.deviceId.toString() }
           val hasSecureChannel = device.secureChannel != null
 
           ConnectedDevice(
@@ -157,6 +159,7 @@ constructor(
             hasSecureChannel,
           )
         }
+    }
 
   init {
     storage.registerAssociatedDeviceCallback(storageCallback)
@@ -230,6 +233,17 @@ constructor(
   ) {
     val associationUuid = identifier ?: associationServiceUuid
     logd(TAG, "Start association with name $nameForAssociation")
+
+    // Reject association requests while a driver device is already connected in driver-only mode
+    // so discovery restarts cannot clear services on an active GATT session.
+    if (!enablePassenger && connectedDevices.any { it.isAssociatedWithDriver }) {
+      logw(
+        TAG,
+        "Attempted to start association while a driver device is already connected. Ignored.",
+      )
+      return
+    }
+
     val isAbleToStartAssociation = associationPendingDeviceId.compareAndSet(null, UUID.randomUUID())
     if (!isAbleToStartAssociation) {
       loge(TAG, "Attempted to start association when there is already an association in progress.")
@@ -383,12 +397,9 @@ constructor(
         val passengerOnlyDevices = storage.getPassengerAssociatedDevices()
         val allDevices = storage.getAllAssociatedDevices()
 
-        associatedDevices.clear()
-        associatedDevices.addAll(allDevices)
-        driverDevices.clear()
-        driverDevices.addAll(driverOnlyDevices)
-        passengerDevices.clear()
-        passengerDevices.addAll(passengerOnlyDevices)
+        associatedDevices = allDevices
+        driverDevices = driverOnlyDevices
+        passengerDevices = passengerOnlyDevices
         logd(TAG, "Devices populated successfully.")
 
         break
@@ -786,16 +797,33 @@ constructor(
     if (!secretSaved) return
 
     connectedRemoteDevices.remove(pendingDeviceId)
-    associationPendingDeviceId.set(null)
     connectedRemoteDevices.put(deviceId, newDevice)
     logConnectedRemoteDevices()
 
     oobRunner.reset()
     newDevice.secureChannel?.setDeviceIdDuringAssociation(deviceId)
-    persistAssociatedDevice(deviceId.toString())
 
-    // Invoke callbacks after internal states are updated to avoid race conditions.
-    device.callback?.onAssociationCompleted()
+    lifecycleOwner.lifecycleScope.launch {
+      try {
+        // Persist the device and update in-memory lists before clearing the pending guard and
+        // notifying completion so a follow-up startAssociation() cannot race with storage writes.
+        persistAssociatedDevice(deviceId.toString())
+      } finally {
+        associationPendingDeviceId.compareAndSet(pendingDeviceId, null)
+      }
+
+      // Invoke callbacks after internal states are updated to avoid race conditions.
+      device.callback?.let { callback ->
+        callback.aliveOrNull()?.onAssociationCompleted()
+          ?: run {
+            loge(
+              TAG,
+              "Association callback binder has died. Unable to issue association completed " +
+                "callback.",
+            )
+          }
+      }
+    }
   }
 
   private fun convertTempAssociationDeviceToRealDevice(
@@ -815,7 +843,7 @@ constructor(
     return newDevice
   }
 
-  private fun persistAssociatedDevice(deviceId: String) {
+  private suspend fun persistAssociatedDevice(deviceId: String) {
     val associatedDevice =
       AssociatedDevice(
         deviceId,
@@ -823,16 +851,20 @@ constructor(
         /* name= */ null,
         /* isConnectionEnabled= */ true,
       )
-    lifecycleOwner.lifecycleScope.launch {
-      if (enablePassenger) {
-        logd(TAG, "Saving newly associated device $deviceId as unclaimed.")
-        storage.addAssociatedDeviceForUser(AssociatedDevice.UNCLAIMED_USER_ID, associatedDevice)
-      } else {
-        logd(TAG, "Saving newly associated device $deviceId as a driver's device.")
-        storage.addAssociatedDeviceForDriver(associatedDevice)
-        driverDevices.add(associatedDevice)
+
+    if (enablePassenger) {
+      logd(TAG, "Saving newly associated device $deviceId as unclaimed.")
+      storage.addAssociatedDeviceForUser(AssociatedDevice.UNCLAIMED_USER_ID, associatedDevice)
+    } else {
+      logd(TAG, "Saving newly associated device $deviceId as a driver's device.")
+      storage.addAssociatedDeviceForDriver(associatedDevice)
+      if (driverDevices.none { it.id == associatedDevice.id }) {
+        driverDevices = driverDevices + associatedDevice
       }
-      associatedDevices.add(associatedDevice)
+    }
+
+    if (associatedDevices.none { it.id == associatedDevice.id }) {
+      associatedDevices = associatedDevices + associatedDevice
     }
   }
 

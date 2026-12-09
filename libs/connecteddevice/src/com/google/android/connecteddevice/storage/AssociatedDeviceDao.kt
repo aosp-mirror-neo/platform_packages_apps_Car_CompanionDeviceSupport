@@ -27,11 +27,11 @@ import androidx.room.Query
 public interface AssociatedDeviceDao {
 
   /** Gets an associated device based on device id. */
-  @Query("SELECT * FROM associated_devices WHERE id LIKE :deviceId LIMIT 1")
+  @Query("SELECT * FROM associated_devices WHERE id = :deviceId LIMIT 1")
   suspend fun getAssociatedDevice(deviceId: String): AssociatedDeviceEntity?
 
   /** Gets all AssociatedDeviceEntities associated with a user. */
-  @Query("SELECT * FROM associated_devices WHERE userId LIKE :userId")
+  @Query("SELECT * FROM associated_devices WHERE userId = :userId")
   suspend fun getAssociatedDevicesForUser(userId: Int): List<AssociatedDeviceEntity>
 
   /** Gets all AssociatedDeviceEntities. */
@@ -48,7 +48,7 @@ public interface AssociatedDeviceDao {
   @Delete suspend fun removeAssociatedDevice(connectedDevice: AssociatedDeviceEntity)
 
   /** Gets the key associated with a device id. */
-  @Query("SELECT * FROM associated_device_keys WHERE id LIKE :deviceId LIMIT 1")
+  @Query("SELECT * FROM associated_device_keys WHERE id = :deviceId LIMIT 1")
   suspend fun getAssociatedDeviceKey(deviceId: String): AssociatedDeviceKeyEntity?
 
   /**
@@ -62,7 +62,7 @@ public interface AssociatedDeviceDao {
   @Delete suspend fun removeAssociatedDeviceKey(keyEntity: AssociatedDeviceKeyEntity)
 
   /** Gets the challenge secret associated with a device id. */
-  @Query("SELECT * FROM associated_devices_challenge_secrets WHERE id LIKE :deviceId LIMIT 1")
+  @Query("SELECT * FROM associated_devices_challenge_secrets WHERE id = :deviceId LIMIT 1")
   suspend fun getAssociatedDeviceChallengeSecret(
     deviceId: String
   ): AssociatedDeviceChallengeSecretEntity?

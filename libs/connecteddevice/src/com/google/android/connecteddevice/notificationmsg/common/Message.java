@@ -253,29 +253,26 @@ public class Message {
   @Override
   public String toString() {
     return "Message{"
-        + " mSenderName='"
+        + "senderName='"
         + senderName
         + '\''
-        + ", mMessageText='"
+        + ", messageText='"
         + messageText
         + '\''
-        + ", mSenderContactUri='"
+        + ", senderContactUri='"
         + senderContactUri
         + '\''
-        + ", mReceiveTime="
+        + ", receivedTime="
         + receivedTime
-        + '\''
-        + ", mIsReadOnPhone= "
+        + ", isReadOnPhone="
         + isReadOnPhone
-        + '\''
-        + ", mShouldExclude= "
+        + ", shouldExclude="
         + shouldExclude
-        + '\''
-        + ", mHandle='"
+        + ", handle='"
         + handle
         + '\''
-        + ", mSenderKey='"
+        + ", senderKey="
         + senderKey
-        + "}";
+        + '}';
   }
 }

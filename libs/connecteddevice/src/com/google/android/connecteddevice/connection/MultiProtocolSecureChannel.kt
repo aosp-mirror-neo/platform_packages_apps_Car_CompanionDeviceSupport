@@ -45,6 +45,9 @@ import kotlinx.coroutines.runBlocking
 /**
  * Establishes a secure channel with [EncryptionRunner] over [ProtocolStream]s as server side, sends
  * and receives messages securely after the secure channel has been established.
+ *
+ * Before encryption is established, only [OperationType.ENCRYPTION_HANDSHAKE] messages are accepted
+ * unencrypted. Once encryption is established, all incoming non-encrypted messages are dropped.
  */
 open class MultiProtocolSecureChannel(
   stream: ProtocolStream,
@@ -525,7 +528,25 @@ open class MultiProtocolSecureChannel(
       loge(TAG, "Received empty message, ignored.")
       return
     }
-    var success = encryptionKeyLock.withLock { decryptMessage(deviceMessage) }
+    var success =
+      encryptionKeyLock.withLock {
+        val isAllowedUnencrypted =
+          encryptionKey.get() == null &&
+            deviceMessage.operationType == OperationType.ENCRYPTION_HANDSHAKE
+        if (!deviceMessage.isMessageEncrypted && !isAllowedUnencrypted) {
+          // Only ENCRYPTION_HANDSHAKE messages may be unencrypted, and only before a session key
+          // is established. Drop all other unencrypted messages directly rather than trusting the
+          // peer-asserted flag, without invoking error callbacks that could tear down an active
+          // session.
+          loge(
+            TAG,
+            "Received unencrypted ${deviceMessage.operationType.name} message. " +
+              "Dropping message for recipient ${deviceMessage.recipient}.",
+          )
+          return
+        }
+        decryptMessage(deviceMessage)
+      }
     if (success) {
       success = decompressMessage(deviceMessage)
     }

@@ -26,6 +26,8 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.android.connecteddevice.api.Connector;
 import com.google.android.connecteddevice.api.FakeConnector;
+import com.google.android.connecteddevice.api.IDeviceAssociationCallback;
+import com.google.android.connecteddevice.model.AssociatedDevice;
 import com.google.android.connecteddevice.model.ConnectedDevice;
 import com.google.android.connecteddevice.trust.TrustedDeviceManager.PendingCredentials;
 import com.google.android.connecteddevice.trust.TrustedDeviceManager.PendingToken;
@@ -103,6 +105,7 @@ public final class TrustedDeviceManagerTest {
 
   @Mock private ITrustedDeviceEnrollmentCallback enrollmentCallback;
   @Mock private ITrustedDeviceCallback trustedDeviceCallback;
+  @Mock private IDeviceAssociationCallback deviceAssociationCallback;
   @Mock private ITrustedDeviceAgentDelegate trustAgentDelegate;
   @Mock private IOnTrustedDevicesRetrievedListener trustedDeviceListener;
   @Mock private IOnTrustedDeviceEnrollmentNotificationCallback notificationCallback;
@@ -111,6 +114,7 @@ public final class TrustedDeviceManagerTest {
   private TrustedDeviceFeature feature;
   private TrustedDeviceDatabase database;
   private TrustedDeviceFeature.Callback featureCallback;
+  private TrustedDeviceFeature.AssociatedDeviceCallback associatedDeviceCallback;
 
   @Before
   public void setUp() throws RemoteException {
@@ -121,6 +125,7 @@ public final class TrustedDeviceManagerTest {
     // values.
     when(enrollmentCallback.asBinder()).thenReturn(mock(IBinder.class));
     when(trustedDeviceCallback.asBinder()).thenReturn(mock(IBinder.class));
+    when(deviceAssociationCallback.asBinder()).thenReturn(mock(IBinder.class));
     when(notificationCallback.asBinder()).thenReturn(mock(IBinder.class));
 
     database =
@@ -141,11 +146,16 @@ public final class TrustedDeviceManagerTest {
     manager.setTrustedDeviceAgentDelegate(trustAgentDelegate);
     manager.registerTrustedDeviceEnrollmentCallback(enrollmentCallback);
     manager.registerTrustedDeviceCallback(trustedDeviceCallback);
+    manager.registerAssociatedDeviceCallback(deviceAssociationCallback);
     manager.registerTrustedDeviceEnrollmentNotificationCallback(notificationCallback);
     ArgumentCaptor<TrustedDeviceFeature.Callback> captor =
         ArgumentCaptor.forClass(TrustedDeviceFeature.Callback.class);
     verify(feature).setCallback(captor.capture());
     featureCallback = captor.getValue();
+    ArgumentCaptor<TrustedDeviceFeature.AssociatedDeviceCallback> associatedDeviceCaptor =
+        ArgumentCaptor.forClass(TrustedDeviceFeature.AssociatedDeviceCallback.class);
+    verify(feature).setAssociatedDeviceCallback(associatedDeviceCaptor.capture());
+    associatedDeviceCallback = associatedDeviceCaptor.getValue();
   }
 
   @After
@@ -968,6 +978,120 @@ public final class TrustedDeviceManagerTest {
 
     verify(trustAgentDelegate, never())
         .unlockUserWithToken(FAKE_TOKEN_1, FAKE_HANDLE, DEFAULT_USER_ID);
+  }
+
+  @Test
+  public void cleanup_resetsPendingEnrollmentAndUnlockState() throws RemoteException {
+    triggerDeviceConnected(SECURE_CONNECTED_DEVICE);
+    executeAndVerifyTokenAddedInEnrollFlowOnSecureCar();
+    manager.initiateEnrollment(DEFAULT_DEVICE_ID);
+    manager.pendingCredentials =
+        new PendingCredentials(
+            DEFAULT_USER_ID, DEFAULT_DEVICE_ID, PhoneCredentials.getDefaultInstance());
+
+    manager.cleanup();
+
+    verifyReset();
+    assertThat(manager.initiatedOnDevice).isFalse();
+    assertThat(manager.pendingToken).isNull();
+    assertThat(manager.pendingDevice).isNull();
+    assertThat(manager.pendingCredentials).isNull();
+    verify(feature).stop();
+  }
+
+  @Test
+  public void associatedDeviceCallback_onAssociatedDeviceAdded_notifiesCallbacks()
+      throws RemoteException {
+    AssociatedDevice device =
+        new AssociatedDevice(
+            DEFAULT_DEVICE_ID, "00:11:22:33:44:55", "TestDevice", /* isConnectionEnabled= */ true);
+
+    associatedDeviceCallback.onAssociatedDeviceAdded(device);
+
+    verify(deviceAssociationCallback).onAssociatedDeviceAdded(device);
+  }
+
+  @Test
+  public void associatedDeviceCallback_onAssociatedDeviceUpdated_notifiesCallbacks()
+      throws RemoteException {
+    AssociatedDevice device =
+        new AssociatedDevice(
+            DEFAULT_DEVICE_ID, "00:11:22:33:44:55", "TestDevice", /* isConnectionEnabled= */ true);
+
+    associatedDeviceCallback.onAssociatedDeviceUpdated(device);
+
+    verify(deviceAssociationCallback).onAssociatedDeviceUpdated(device);
+  }
+
+  @Test
+  public void
+      associatedDeviceCallback_onAssociatedDeviceRemoved_removesMatchingTrustedDeviceAndNotifies()
+          throws RemoteException {
+    triggerDeviceConnected(SECURE_CONNECTED_DEVICE);
+    executeAndVerifyValidEnrollFlowOnSecureCar();
+    AssociatedDevice device =
+        new AssociatedDevice(
+            DEFAULT_DEVICE_ID, "00:11:22:33:44:55", "TestDevice", /* isConnectionEnabled= */ true);
+
+    associatedDeviceCallback.onAssociatedDeviceRemoved(device);
+
+    manager.retrieveTrustedDevicesForActiveUser(trustedDeviceListener);
+    verify(trustedDeviceListener).onTrustedDevicesRetrieved(trustedDeviceListCaptor.capture());
+    assertThat(trustedDeviceListCaptor.getValue()).isEmpty();
+    verify(trustedDeviceCallback)
+        .onTrustedDeviceRemoved(new TrustedDevice(DEFAULT_DEVICE_ID, DEFAULT_USER_ID, FAKE_HANDLE));
+    verify(deviceAssociationCallback).onAssociatedDeviceRemoved(device);
+  }
+
+  @Test
+  public void
+      associatedDeviceCallback_onAssociatedDeviceRemoved_nonMatchingDevice_keepsTrustedDevice()
+          throws RemoteException {
+    triggerDeviceConnected(SECURE_CONNECTED_DEVICE);
+    executeAndVerifyValidEnrollFlowOnSecureCar();
+    AssociatedDevice otherDevice =
+        new AssociatedDevice(
+            SECONDARY_DEVICE_ID,
+            "00:11:22:33:44:66",
+            "OtherDevice",
+            /* isConnectionEnabled= */ true);
+
+    associatedDeviceCallback.onAssociatedDeviceRemoved(otherDevice);
+
+    manager.retrieveTrustedDevicesForActiveUser(trustedDeviceListener);
+    verify(trustedDeviceListener).onTrustedDevicesRetrieved(trustedDeviceListCaptor.capture());
+    assertThat(trustedDeviceListCaptor.getValue())
+        .containsExactly(new TrustedDevice(DEFAULT_DEVICE_ID, DEFAULT_USER_ID, FAKE_HANDLE));
+    verify(trustedDeviceCallback, never()).onTrustedDeviceRemoved(any());
+    verify(deviceAssociationCallback).onAssociatedDeviceRemoved(otherDevice);
+  }
+
+  @Test
+  public void associatedDeviceCallback_onAssociatedDeviceRemoved_noTrustedDevices_ignores()
+      throws RemoteException {
+    AssociatedDevice device =
+        new AssociatedDevice(
+            DEFAULT_DEVICE_ID, "00:11:22:33:44:55", "TestDevice", /* isConnectionEnabled= */ true);
+
+    associatedDeviceCallback.onAssociatedDeviceRemoved(device);
+
+    verify(trustedDeviceCallback, never()).onTrustedDeviceRemoved(any());
+    verify(deviceAssociationCallback, never()).onAssociatedDeviceRemoved(any());
+  }
+
+  @Test
+  public void notifyEnrollmentError_remoteException_notifiesRemainingCallbacks()
+      throws RemoteException {
+    ITrustedDeviceEnrollmentCallback secondCallback = mock(ITrustedDeviceEnrollmentCallback.class);
+    when(secondCallback.asBinder()).thenReturn(mock(IBinder.class));
+    manager.registerTrustedDeviceEnrollmentCallback(secondCallback);
+    doThrow(new RemoteException())
+        .when(enrollmentCallback)
+        .onTrustedDeviceEnrollmentError(TRUSTED_DEVICE_ERROR_UNKNOWN);
+
+    manager.notifyEnrollmentError(TRUSTED_DEVICE_ERROR_UNKNOWN);
+
+    verify(secondCallback).onTrustedDeviceEnrollmentError(TRUSTED_DEVICE_ERROR_UNKNOWN);
   }
 
   /**

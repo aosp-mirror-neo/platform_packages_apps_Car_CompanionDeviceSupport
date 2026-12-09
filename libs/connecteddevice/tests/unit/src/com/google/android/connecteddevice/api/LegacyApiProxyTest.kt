@@ -1,18 +1,18 @@
 package com.google.android.connecteddevice.api
 
+import android.os.IInterface
 import android.os.ParcelUuid
 import android.os.RemoteException
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.google.android.companionprotos.OperationProto.OperationType
 import com.google.android.companionprotos.Query
 import com.google.android.companionprotos.QueryResponse
 import com.google.android.connecteddevice.api.SafeConnector.QueryCallback
 import com.google.android.connecteddevice.api.external.ISafeOnAssociatedDevicesRetrievedListener
 import com.google.android.connecteddevice.api.external.ISafeOnLogRequestedListener
 import com.google.android.connecteddevice.core.util.mockToBeAlive
+import com.google.android.connecteddevice.model.AssociatedDevice
 import com.google.android.connecteddevice.model.ConnectedDevice
 import com.google.android.connecteddevice.model.DeviceMessage
-import com.google.android.connecteddevice.model.DeviceMessage.OperationType.CLIENT_MESSAGE
 import com.google.android.connecteddevice.util.ByteUtils
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
@@ -21,6 +21,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -57,11 +58,11 @@ class LegacyApiProxyTest {
         UUID.randomUUID().toString(),
         "driverDeviceName1",
         /* belongsToDriver= */ true,
-        /* hasSecureChannel= */ true
+        /* hasSecureChannel= */ true,
       )
-    whenever(versionZeroMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionZeroMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(connectedDevice))
-    whenever(versionOneMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionOneMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(connectedDevice))
     defaultProxyVersionNegative =
       LegacyApiProxy(negativeMockCoordinator, recipientId, mockConnectorCallback, testLoggerId, -1)
@@ -71,7 +72,7 @@ class LegacyApiProxyTest {
         recipientId,
         mockConnectorCallback,
         testLoggerId,
-        0
+        0,
       )
     defaultProxyVersion1 =
       LegacyApiProxy(versionOneMockCoordinator, recipientId, mockConnectorCallback, testLoggerId, 1)
@@ -105,17 +106,16 @@ class LegacyApiProxyTest {
         UUID.randomUUID().toString(),
         "driverDeviceName1",
         /* belongsToDriver= */ true,
-        /* hasSecureChannel= */ true
+        /* hasSecureChannel= */ true,
       )
     val device2 =
       ConnectedDevice(
         UUID.randomUUID().toString(),
         "driverDeviceName2",
         /* belongsToDriver= */ true,
-        /* hasSecureChannel= */ true
+        /* hasSecureChannel= */ true,
       )
-    whenever(negativeMockCoordinator.getConnectedDevicesForDriver())
-      .thenReturn(listOf(device1, device2))
+    whenever(negativeMockCoordinator.connectedDevicesForDriver).thenReturn(listOf(device1, device2))
     val devices = defaultProxyVersionNegative.getConnectedDevices()
 
     assertThat(devices).isNull()
@@ -128,16 +128,16 @@ class LegacyApiProxyTest {
         UUID.randomUUID().toString(),
         "driverDeviceName1",
         /* belongsToDriver= */ true,
-        /* hasSecureChannel= */ true
+        /* hasSecureChannel= */ true,
       )
     val device2 =
       ConnectedDevice(
         UUID.randomUUID().toString(),
         "driverDeviceName2",
         /* belongsToDriver= */ true,
-        /* hasSecureChannel= */ true
+        /* hasSecureChannel= */ true,
       )
-    whenever(versionZeroMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionZeroMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(device1, device2))
     val devices = defaultProxyVersion0.getConnectedDevices()
 
@@ -151,16 +151,16 @@ class LegacyApiProxyTest {
         UUID.randomUUID().toString(),
         "driverDeviceName1",
         /* belongsToDriver= */ true,
-        /* hasSecureChannel= */ true
+        /* hasSecureChannel= */ true,
       )
     val device2 =
       ConnectedDevice(
         UUID.randomUUID().toString(),
         "driverDeviceName2",
         /* belongsToDriver= */ true,
-        /* hasSecureChannel= */ true
+        /* hasSecureChannel= */ true,
       )
-    whenever(versionOneMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionOneMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(device1, device2))
     val devices = defaultProxyVersion1.getConnectedDevices()
 
@@ -174,15 +174,14 @@ class LegacyApiProxyTest {
     val message = ByteUtils.randomBytes(10)
     val deviceMessage =
       DeviceMessage.createOutgoingMessage(
-        UUID.fromString(deviceId),
+        recipientId.uuid,
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.CLIENT_MESSAGE,
-        message
+        message,
       )
 
     whenever(connectedDevice.deviceId).thenReturn(deviceId)
-    whenever(negativeMockCoordinator.getConnectedDevicesForDriver())
-      .thenReturn(listOf(connectedDevice))
+    whenever(negativeMockCoordinator.connectedDevicesForDriver).thenReturn(listOf(connectedDevice))
     whenever(negativeMockCoordinator.sendMessage(connectedDevice, deviceMessage)).thenReturn(true)
     val messageSent = defaultProxyVersionNegative.sendMessage(deviceId, message)
 
@@ -196,14 +195,14 @@ class LegacyApiProxyTest {
     val message = ByteUtils.randomBytes(10)
     val deviceMessage =
       DeviceMessage.createOutgoingMessage(
-        UUID.fromString(deviceId),
+        recipientId.uuid,
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.CLIENT_MESSAGE,
-        message
+        message,
       )
 
     whenever(connectedDevice.deviceId).thenReturn(deviceId)
-    whenever(versionZeroMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionZeroMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(connectedDevice))
     whenever(versionZeroMockCoordinator.sendMessage(connectedDevice, deviceMessage))
       .thenReturn(true)
@@ -219,14 +218,14 @@ class LegacyApiProxyTest {
     val message = ByteUtils.randomBytes(10)
     val deviceMessage =
       DeviceMessage.createOutgoingMessage(
-        UUID.fromString(deviceId),
+        recipientId.uuid,
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.CLIENT_MESSAGE,
-        message
+        message,
       )
 
     whenever(connectedDevice.deviceId).thenReturn(deviceId)
-    whenever(versionOneMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionOneMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(connectedDevice))
     whenever(versionOneMockCoordinator.sendMessage(connectedDevice, deviceMessage)).thenReturn(true)
     val messageSent = defaultProxyVersion1.sendMessage(deviceId, message)
@@ -241,7 +240,7 @@ class LegacyApiProxyTest {
     val deviceId2 = "disconnectedDevice"
     val message = ByteUtils.randomBytes(10)
     whenever(connectedDevice.deviceId).thenReturn(deviceId1)
-    whenever(versionZeroMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionZeroMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(connectedDevice))
     whenever(versionZeroMockCoordinator.sendMessage(any(), any())).thenReturn(true)
     val messageSent = defaultProxyVersion0.sendMessage(deviceId2, message)
@@ -256,7 +255,7 @@ class LegacyApiProxyTest {
     val deviceId2 = "disconnectedDevice"
     val message = ByteUtils.randomBytes(10)
     whenever(connectedDevice.deviceId).thenReturn(deviceId1)
-    whenever(versionOneMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionOneMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(connectedDevice))
     whenever(versionOneMockCoordinator.sendMessage(any(), any())).thenReturn(true)
     val messageSent = defaultProxyVersion1.sendMessage(deviceId2, message)
@@ -271,17 +270,17 @@ class LegacyApiProxyTest {
     val message = ByteUtils.randomBytes(10)
     val deviceMessage =
       DeviceMessage.createOutgoingMessage(
-        UUID.fromString(deviceId),
+        recipientId.uuid,
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.CLIENT_MESSAGE,
-        message
+        message,
       )
     whenever(connectedDevice.deviceId).thenReturn(deviceId)
-    whenever(versionOneMockCoordinator.getConnectedDevicesForDriver())
+    whenever(versionZeroMockCoordinator.connectedDevicesForDriver)
       .thenReturn(listOf(connectedDevice))
     whenever(versionZeroMockCoordinator.sendMessage(connectedDevice, deviceMessage))
       .thenThrow(RemoteException())
-    val messageSent = defaultProxyVersion0.sendMessage(UUID.randomUUID().toString(), message)
+    val messageSent = defaultProxyVersion0.sendMessage(deviceId, message)
 
     assertThat(messageSent).isFalse()
   }
@@ -324,6 +323,7 @@ class LegacyApiProxyTest {
     val success = defaultProxyVersion0.retrieveAssociatedDevices(mockListener)
 
     assertThat(success).isTrue()
+    verify(versionZeroMockCoordinator).retrieveAssociatedDevices(mockListener)
   }
 
   @Test
@@ -332,11 +332,40 @@ class LegacyApiProxyTest {
     val success = defaultProxyVersion1.retrieveAssociatedDevices(mockListener)
 
     assertThat(success).isTrue()
+    verify(versionOneMockCoordinator).retrieveAssociatedDevices(mockListener)
+  }
+
+  @Test
+  fun retrieveAssociatedDevices_adaptsSafeListenerAndForwardsDeviceIds() {
+    val mockSafeListener: ISafeOnAssociatedDevicesRetrievedListener = mockToBeAlive()
+    val device1 =
+      AssociatedDevice(
+        UUID.randomUUID().toString(),
+        "00:11:22:33:AA:BB",
+        "Device 1",
+        /* isConnectionEnabled= */ true,
+      )
+    val device2 =
+      AssociatedDevice(
+        UUID.randomUUID().toString(),
+        "00:11:22:33:CC:DD",
+        "Device 2",
+        /* isConnectionEnabled= */ false,
+      )
+
+    val success = defaultProxyVersion0.retrieveAssociatedDevices(mockSafeListener)
+
+    assertThat(success).isTrue()
+    argumentCaptor<IOnAssociatedDevicesRetrievedListener> {
+      verify(versionZeroMockCoordinator).retrieveAssociatedDevices(capture())
+      firstValue.onAssociatedDevicesRetrieved(listOf(device1, device2))
+    }
+    verify(mockSafeListener).onAssociatedDevicesRetrieved(listOf(device1.id, device2.id))
   }
 
   @Test
   fun retrieveAssociatedDevices_returnsFalseIfIncorrectParam() {
-    val mockListener: ISafeOnAssociatedDevicesRetrievedListener = mockToBeAlive()
+    val mockListener: IInterface = mockToBeAlive()
     val success = defaultProxyVersion0.retrieveAssociatedDevices(mockListener)
 
     assertThat(success).isFalse()
@@ -353,7 +382,7 @@ class LegacyApiProxyTest {
         UUID.randomUUID(),
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.CLIENT_MESSAGE,
-        payload
+        payload,
       )
     defaultProxyVersion0.deviceCallback.onMessageReceived(mockConnectedDevice, message)
 
@@ -378,7 +407,7 @@ class LegacyApiProxyTest {
         UUID.randomUUID(),
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.QUERY,
-        payload
+        payload,
       )
     defaultProxyVersion0.deviceCallback.onMessageReceived(mockConnectedDevice, message)
 
@@ -400,7 +429,7 @@ class LegacyApiProxyTest {
         UUID.randomUUID(),
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.QUERY_RESPONSE,
-        payload
+        payload,
       )
     defaultProxyVersion0.deviceCallback.onMessageReceived(mockConnectedDevice, message)
 
@@ -421,7 +450,8 @@ class LegacyApiProxyTest {
   fun onCleanUp_correctlyInvokesCoordinator_onPlatformVersionZero() {
     defaultProxyVersion0.cleanUp()
 
-    verify(versionZeroMockCoordinator).unregisterConnectionCallback(any())
+    verify(versionZeroMockCoordinator)
+      .unregisterConnectionCallback(defaultProxyVersion0.connectionCallback)
     verify(versionZeroMockCoordinator).unregisterDeviceCallback(any(), any(), any())
     verify(versionZeroMockCoordinator).unregisterOnLogRequestedListener(any(), any())
   }
@@ -430,7 +460,8 @@ class LegacyApiProxyTest {
   fun onCleanUp_correctlyInvokesCoordinator_onPlatformVersionGreaterThanZero() {
     defaultProxyVersion1.cleanUp()
 
-    verify(versionOneMockCoordinator).unregisterConnectionCallback(any())
+    verify(versionOneMockCoordinator)
+      .unregisterConnectionCallback(defaultProxyVersion1.connectionCallback)
     verify(versionOneMockCoordinator).unregisterDeviceCallback(any(), any(), any())
     verify(versionOneMockCoordinator).unregisterOnLogRequestedListener(any(), any())
   }

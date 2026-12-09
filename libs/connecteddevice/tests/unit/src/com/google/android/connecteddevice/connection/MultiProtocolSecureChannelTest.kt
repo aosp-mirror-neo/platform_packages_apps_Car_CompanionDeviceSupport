@@ -19,7 +19,6 @@ import android.content.Context
 import android.os.ParcelUuid
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.android.companionprotos.VerificationCode
 import com.google.android.companionprotos.VerificationCodeState
 import com.google.android.connecteddevice.connection.MultiProtocolSecureChannel.ChannelError
@@ -41,6 +40,9 @@ import com.google.android.encryptionrunner.FakeEncryptionRunner
 import com.google.android.encryptionrunner.HandshakeException
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
+import com.google.testing.junit.testparameterinjector.TestParameter
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider
+import com.google.testing.junit.testparameterinjector.TestParameters
 import java.security.SignatureException
 import java.util.UUID
 import java.util.zip.DataFormatException
@@ -61,11 +63,12 @@ import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import org.robolectric.RobolectricTestParameterInjector
 
 private const val PROTOCOL_ID_1 = "testProtocol1"
 private const val PROTOCOL_ID_2 = "testProtocol2"
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(RobolectricTestParameterInjector::class)
 class MultiProtocolSecureChannelTest {
   private val context = ApplicationProvider.getApplicationContext<Context>()
   private val stream1 = spy(ProtocolStream(ProtocolDevice(TestProtocol(), PROTOCOL_ID_1)))
@@ -222,6 +225,92 @@ class MultiProtocolSecureChannelTest {
       )
     secureChannel.onDeviceMessageReceived(message)
     verify(mockCallback).onMessageReceived(message)
+  }
+
+  @Test
+  @TestParameters(
+    "{operation: CLIENT_MESSAGE}",
+    "{operation: QUERY}",
+    "{operation: QUERY_RESPONSE}",
+    "{operation: ENCRYPTION_HANDSHAKE}",
+  )
+  fun onDeviceMessageReceived_encryptedMessagesAfterEncryptionEstablished_decryptsAndNotifies(
+    operation: OperationType
+  ) {
+    completeHandshakeAndSaveTheKey()
+    val plaintext = "secret_payload".toByteArray()
+    val encryptedPayload = FakeEncryptionRunner.encryptDataWithFakeKey(plaintext)
+    val message =
+      DeviceMessage.createIncomingMessage(
+        UUID.randomUUID(),
+        /* isMessageEncrypted= */ true,
+        operation,
+        encryptedPayload,
+        /* originalMessageSize= */ 0,
+      )
+
+    secureChannel.onDeviceMessageReceived(message)
+
+    verify(mockCallback).onMessageReceived(message)
+    assertThat(message.message).isEqualTo(plaintext)
+  }
+
+  @Test
+  fun onDeviceMessageReceived_unencryptedHandshakeBeforeEncryptionEstablished_processesHandshake() {
+    setupSecureChannel(isReconnect = false)
+
+    initHandshakeMessage()
+
+    verify(stream1).sendMessage(any())
+    verify(mockCallback, never()).onEstablishSecureChannelFailure(any())
+  }
+
+  @Test
+  fun onDeviceMessageReceived_unencryptedNonHandshakeBeforeEncryption_dropsMessage(
+    @TestParameter(valuesProvider = NonHandshakeOperationTypesProvider::class)
+    operation: OperationType
+  ) {
+    setupSecureChannel(isReconnect = false)
+    val message =
+      DeviceMessage.createIncomingMessage(
+        UUID.randomUUID(),
+        /* isMessageEncrypted= */ false,
+        operation,
+        ByteUtils.randomBytes(10),
+        /* originalMessageSize= */ 0,
+      )
+
+    secureChannel.onDeviceMessageReceived(message)
+
+    verify(mockCallback, never()).onMessageReceived(any())
+    verify(mockCallback, never()).onMessageReceivedError(any())
+    verify(mockCallback, never()).onEstablishSecureChannelFailure(any())
+  }
+
+  @Test
+  fun onDeviceMessageReceived_unencryptedMessagesAfterEncryptionEstablished_dropsMessage(
+    @TestParameter operation: OperationType
+  ) {
+    completeHandshakeAndSaveTheKey()
+    val message =
+      DeviceMessage.createIncomingMessage(
+        UUID.randomUUID(),
+        /* isMessageEncrypted= */ false,
+        operation,
+        ByteUtils.randomBytes(10),
+        /* originalMessageSize= */ 0,
+      )
+
+    secureChannel.onDeviceMessageReceived(message)
+
+    verify(mockCallback, never()).onMessageReceived(any())
+    verify(mockCallback, never()).onMessageReceivedError(any())
+    verify(mockCallback, never()).onEstablishSecureChannelFailure(any())
+  }
+
+  private class NonHandshakeOperationTypesProvider : TestParameterValuesProvider() {
+    override fun provideValues(context: TestParameterValuesProvider.Context) =
+      OperationType.values().filter { it != OperationType.ENCRYPTION_HANDSHAKE }
   }
 
   @Test

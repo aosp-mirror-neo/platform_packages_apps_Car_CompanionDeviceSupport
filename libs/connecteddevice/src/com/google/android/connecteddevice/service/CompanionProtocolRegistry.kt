@@ -35,7 +35,7 @@ class CompanionProtocolRegistry(
   metaDataParser: MetaDataProvider = MetaDataParser(context),
   private val protocolFactory: (protocols: Set<String>) -> Map<String, ConnectionProtocol>,
 ) : ProtocolRegistry {
-  private var bluetoothManager: BluetoothManager = context.getSystemService<BluetoothManager>()!!
+  private val bluetoothManager: BluetoothManager? = context.getSystemService<BluetoothManager>()
   private val supportedMainProtocols =
     metaDataParser
       .getMetaStringArray(META_SUPPORTED_TRANSPORT_PROTOCOLS, DEFAULT_TRANSPORT_PROTOCOLS)
@@ -64,7 +64,7 @@ class CompanionProtocolRegistry(
         val allSupportedProtocols = supportedOobProtocols + supportedMainProtocols
         val nonBluetoothProtocols = allSupportedProtocols - BLUETOOTH_PROTOCOLS
         val protocols =
-          if (bluetoothManager.adapter.isEnabled) {
+          if (bluetoothManager?.adapter?.isEnabled == true) {
             allSupportedProtocols
           } else {
             logd(TAG, "Bluetooth adapter is currently disabled. Skipping bluetooth protocols.")

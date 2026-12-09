@@ -29,6 +29,9 @@ message Message {
   OperationType operation = 1;
 
   // Whether the payload field is encrypted.
+  //
+  // Once encryption is established, incoming messages with this field set to
+  // false (except DISCONNECT) will be dropped.
   bool is_payload_encrypted = 2;
 
   // Identifier of the intended recipient.

@@ -205,7 +205,6 @@ public class Utils {
       Drawable defaultAvatar,
       float letterToTileRatio,
       int avatarNumberOfLetters) {
-    // TODO: use TelecomUtils once car-telephony-common supports bp.
     LetterTileDrawable letterTileDrawable =
         createLetterTileDrawable(
             initials,
@@ -223,10 +222,9 @@ public class Utils {
     return createFromRoundedBitmapDrawable(roundedBitmapDrawable, avatarSize, cornerRadiusPercent);
   }
 
-  /** Creates an Icon based on the given roundedBitmapDrawable. */
-  private static Bitmap createFromRoundedBitmapDrawable(
+  /** Creates a {@link Bitmap} based on the given {@link RoundedBitmapDrawable}. */
+  public static Bitmap createFromRoundedBitmapDrawable(
       RoundedBitmapDrawable roundedBitmapDrawable, int avatarSize, float cornerRadiusPercent) {
-    // TODO: use TelecomUtils once car-telephony-common supports bp.
     float radius = avatarSize * cornerRadiusPercent;
     roundedBitmapDrawable.setCornerRadius(radius);
 
@@ -234,7 +232,7 @@ public class Utils {
     final Canvas canvas = new Canvas(result);
     roundedBitmapDrawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
     roundedBitmapDrawable.draw(canvas);
-    return roundedBitmapDrawable.getBitmap();
+    return result;
   }
 
   /**
@@ -245,7 +243,7 @@ public class Utils {
    * @param identifier will decide the color for the drawable. If null, a default color will be
    *     used.
    */
-  private static LetterTileDrawable createLetterTileDrawable(
+  public static LetterTileDrawable createLetterTileDrawable(
       @Nullable String initials,
       @Nullable String identifier,
       int defaultColor,

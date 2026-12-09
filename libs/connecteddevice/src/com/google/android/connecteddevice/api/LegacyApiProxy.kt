@@ -23,7 +23,9 @@ import com.google.android.companionprotos.Query
 import com.google.android.companionprotos.QueryResponse
 import com.google.android.connecteddevice.api.CompanionApiProxy.Companion.LEGACY_VERSION
 import com.google.android.connecteddevice.api.SafeConnector.QueryCallback
+import com.google.android.connecteddevice.api.external.ISafeOnAssociatedDevicesRetrievedListener
 import com.google.android.connecteddevice.api.external.ISafeOnLogRequestedListener
+import com.google.android.connecteddevice.model.AssociatedDevice
 import com.google.android.connecteddevice.model.ConnectedDevice
 import com.google.android.connecteddevice.model.DeviceMessage
 import com.google.android.connecteddevice.util.ByteUtils
@@ -33,20 +35,19 @@ import com.google.android.connecteddevice.util.SafeLog.loge
 import com.google.android.connecteddevice.util.SafeLog.logw
 import com.google.protobuf.InvalidProtocolBufferException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.UUID
 
 /**
  * Wrapper for FeatureCoordinator APIs used to make sure that the Companion app's version is
  * compatible with the APIs it is attempting to call before actually making the call. This class
- * allows for backwards compatibility with legacy Companion platform versions, and will be deprecated
- * once all devices have Companion platform updated to version 1.
+ * allows for backwards compatibility with legacy Companion platform versions and bridges external
+ * [SafeConnector] callers to [IFeatureCoordinator].
  */
-class LegacyApiProxy (
+class LegacyApiProxy(
   private val featureCoordinator: IFeatureCoordinator,
   private val recipientId: ParcelUuid,
   private val connectorCallback: SafeConnector.Callback,
   private val loggerId: Int,
-  private val platformVersion: Int
+  private val platformVersion: Int,
 ) : CompanionApiProxy {
 
   // queryId -> callback
@@ -55,7 +56,8 @@ class LegacyApiProxy (
   // queryId -> original sender for response
   override val queryResponseRecipients: MutableMap<Int, ParcelUuid> = ConcurrentHashMap()
 
-  private val connectionCallback =
+  @VisibleForTesting
+  internal val connectionCallback =
     object : IConnectionCallback.Stub() {
       override fun onDeviceConnected(device: ConnectedDevice) {
         logd(TAG, "Device ${device.deviceId} has connected. Notifying callback.")
@@ -127,7 +129,7 @@ class LegacyApiProxy (
       logd(TAG, "getConnectedDevices invoked by outdated Companion platform.")
       return null
     }
-    return featureCoordinator.getConnectedDevicesForDriver().map { it.deviceId }
+    return featureCoordinator.connectedDevicesForDriver.map { it.deviceId }
   }
 
   override fun sendMessage(deviceId: String, message: ByteArray): Boolean {
@@ -142,10 +144,10 @@ class LegacyApiProxy (
     }
     val deviceMessage =
       DeviceMessage.createOutgoingMessage(
-        UUID.fromString(deviceId),
+        recipientId.uuid,
         /* isMessageEncrypted= */ true,
         DeviceMessage.OperationType.CLIENT_MESSAGE,
-        message
+        message,
       )
     return try {
       featureCoordinator.sendMessage(connectedDevice, deviceMessage)
@@ -156,9 +158,7 @@ class LegacyApiProxy (
   }
 
   private fun getConnectedDeviceById(deviceId: String): ConnectedDevice? {
-    return featureCoordinator
-      .getConnectedDevicesForDriver()
-      .firstOrNull { it.deviceId == deviceId }
+    return featureCoordinator.connectedDevicesForDriver.firstOrNull { it.deviceId == deviceId }
   }
 
   override fun processLogRecords(loggerId: Int, logRecords: ByteArray): Boolean {
@@ -176,7 +176,10 @@ class LegacyApiProxy (
   }
 
   override fun retrieveAssociatedDevices(listener: IInterface): Boolean {
-    if (listener !is IOnAssociatedDevicesRetrievedListener) {
+    if (
+      listener !is IOnAssociatedDevicesRetrievedListener &&
+        listener !is ISafeOnAssociatedDevicesRetrievedListener
+    ) {
       logd(TAG, "retrieveAssociatedDevices invoked with incorrect callback type.")
       return false
     }
@@ -184,7 +187,18 @@ class LegacyApiProxy (
       logd(TAG, "retrieveAssociatedDevices invoked by outdated Companion platform.")
       return false
     }
-    featureCoordinator.retrieveAssociatedDevices(listener)
+    when (listener) {
+      is IOnAssociatedDevicesRetrievedListener ->
+        featureCoordinator.retrieveAssociatedDevices(listener)
+      is ISafeOnAssociatedDevicesRetrievedListener ->
+        featureCoordinator.retrieveAssociatedDevices(
+          object : IOnAssociatedDevicesRetrievedListener.Stub() {
+            override fun onAssociatedDevicesRetrieved(devices: List<AssociatedDevice>) {
+              listener.onAssociatedDevicesRetrieved(devices.map { it.id })
+            }
+          }
+        )
+    }
     return true
   }
 
@@ -207,7 +221,7 @@ class LegacyApiProxy (
             deviceId,
             query.id,
             query.request.toByteArray(),
-            query.parameters.toByteArray()
+            query.parameters.toByteArray(),
           )
         } catch (e: InvalidProtocolBufferException) {
           loge(TAG, "Unable to parse query.", e)

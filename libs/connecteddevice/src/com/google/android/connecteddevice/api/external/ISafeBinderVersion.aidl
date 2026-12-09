@@ -21,10 +21,10 @@ package com.google.android.connecteddevice.api.external;
  * To maintain backward and forward compatibility, this class should not pass
  * customized parcelables. Instead please use supported primitive types
  * mentioned in the Android official doc.
- * See <a href="https://developer.android.com/guide/components/aidl">Android AIDL</a>
+ * See <a href="https://developer.android.com/guide/components/aidl">Android AIDL</a> and
+ * {@code third_party/java_src/android_libs/connecteddevice/java/com/google/android/connecteddevice/api/external/README.md}
+ * for modification rules.
  */
-// TODO Link to the internal documentation on rules when modify
-// this class.
 interface ISafeBinderVersion {
    /** Returns the Companion binder version*/
    int getVersion();

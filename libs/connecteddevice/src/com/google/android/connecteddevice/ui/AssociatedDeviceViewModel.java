@@ -310,8 +310,10 @@ public class AssociatedDeviceViewModel extends AndroidViewModel {
 
   private void startAssociationInternal() {
     AssociationState state = associationState.getValue();
-    if (state == AssociationState.STARTING || state == AssociationState.STARTED) {
-      logd(TAG, "Association is already in progress, ignoring start request.");
+    if (state == AssociationState.STARTING
+        || state == AssociationState.STARTED
+        || state == AssociationState.COMPLETED) {
+      logd(TAG, "Association is already in progress or completed, ignoring start request.");
       return;
     }
     associationState.postValue(AssociationState.PENDING);
@@ -349,6 +351,25 @@ public class AssociatedDeviceViewModel extends AndroidViewModel {
     associatedDevicesLock.lock();
     try {
       updateDeviceDetailsLocked();
+    } finally {
+      associatedDevicesLock.unlock();
+    }
+  }
+
+  /**
+   * Refreshes {@link #associatedDevicesDetails} only if {@code deviceId} is already present in
+   * {@link #associatedDevices}, avoiding spurious empty-list emissions for devices whose
+   * association callback has not arrived yet.
+   */
+  private void updateDeviceDetailsForDevice(@NonNull String deviceId) {
+    associatedDevicesLock.lock();
+    try {
+      for (AssociatedDevice device : associatedDevices) {
+        if (deviceId.equals(device.getId())) {
+          updateDeviceDetailsLocked();
+          return;
+        }
+      }
     } finally {
       associatedDevicesLock.unlock();
     }
@@ -484,19 +505,19 @@ public class AssociatedDeviceViewModel extends AndroidViewModel {
         @Override
         public void onDeviceConnected(ConnectedDevice connectedDevice) {
           logd(TAG, "Device " + connectedDevice.getDeviceId() + " has connected.");
-          updateDeviceDetails();
+          updateDeviceDetailsForDevice(connectedDevice.getDeviceId());
         }
 
         @Override
         public void onDeviceDisconnected(ConnectedDevice connectedDevice) {
           logd(TAG, "Device " + connectedDevice.getDeviceId() + " has disconnected.");
-          updateDeviceDetails();
+          updateDeviceDetailsForDevice(connectedDevice.getDeviceId());
         }
 
         @Override
         public void onSecureChannelEstablished(@NonNull ConnectedDevice device) {
           logd(TAG, "Device " + device.getDeviceId() + " has established a secure channel.");
-          updateDeviceDetails();
+          updateDeviceDetailsForDevice(device.getDeviceId());
         }
 
         @Override

@@ -35,9 +35,10 @@ import com.google.android.connecteddevice.api.external.ISafeOnLogRequestedListen
  * and the value needs to be appropriately incremented.
  *
  * Next transaction value: 10
+ *
+ * <p>See {@code third_party/java_src/android_libs/connecteddevice/java/com/google/android/connecteddevice/api/external/README.md}
+ * for modification rules.
  */
-// TODO Link to the internal documentation on rules when modify
-// this class.
 interface ISafeFeatureCoordinator {
     /**
      * Returns list of ids of currently connected devices that belong to the

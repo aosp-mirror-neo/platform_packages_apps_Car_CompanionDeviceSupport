@@ -16,17 +16,12 @@
 
 package com.google.android.connecteddevice.notificationmsg.common;
 
-import static java.lang.Math.min;
-
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.drawable.RoundedBitmapDrawable;
-import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory;
 
 /** Telecom utility methods. */
 public class TelecomUtils {
@@ -51,19 +46,16 @@ public class TelecomUtils {
       Drawable defaultAvatar,
       float letterToTileRatio,
       int avatarNumberOfLetters) {
-    String letters =
-        initials != null
-            ? initials.substring(0, min(initials.length(), avatarNumberOfLetters))
-            : null;
-    return new LetterTileDrawable(
-        letters,
+    return Utils.createLetterTileDrawable(
+        initials,
         identifier,
         defaultColor,
         colors,
         fontColor,
         typeface,
         defaultAvatar,
-        letterToTileRatio);
+        letterToTileRatio,
+        avatarNumberOfLetters);
   }
 
   /**
@@ -83,33 +75,27 @@ public class TelecomUtils {
       Drawable defaultAvatar,
       float letterToTileRatio,
       int avatarNumberOfLetters) {
-    LetterTileDrawable letterTileDrawable =
-        TelecomUtils.createLetterTile(
+    return Icon.createWithBitmap(
+        Utils.createLetterTile(
+            context,
             initials,
             identifier,
+            avatarSize,
+            cornerRadiusPercent,
             defaultColor,
             colors,
             fontColor,
             typeface,
             defaultAvatar,
             letterToTileRatio,
-            avatarNumberOfLetters);
-    RoundedBitmapDrawable roundedBitmapDrawable =
-        RoundedBitmapDrawableFactory.create(
-            context.getResources(), letterTileDrawable.toBitmap(avatarSize));
-    return createFromRoundedBitmapDrawable(roundedBitmapDrawable, avatarSize, cornerRadiusPercent);
+            avatarNumberOfLetters));
   }
 
   /** Creates an Icon based on the given roundedBitmapDrawable. */
   public static Icon createFromRoundedBitmapDrawable(
       RoundedBitmapDrawable roundedBitmapDrawable, int avatarSize, float cornerRadiusPercent) {
-    float radius = avatarSize * cornerRadiusPercent;
-    roundedBitmapDrawable.setCornerRadius(radius);
-
-    final Bitmap result = Bitmap.createBitmap(avatarSize, avatarSize, Bitmap.Config.ARGB_8888);
-    final Canvas canvas = new Canvas(result);
-    roundedBitmapDrawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
-    roundedBitmapDrawable.draw(canvas);
-    return Icon.createWithBitmap(result);
+    return Icon.createWithBitmap(
+        Utils.createFromRoundedBitmapDrawable(
+            roundedBitmapDrawable, avatarSize, cornerRadiusPercent));
   }
 }

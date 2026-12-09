@@ -58,7 +58,6 @@ import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.coroutines.resume
@@ -239,12 +238,13 @@ constructor(
       }
     }
 
-  @GuardedBy("lock")
-  private var registeredListeners = mutableListOf<IFeatureCoordinatorListener>()
+  @GuardedBy("lock") private var registeredListeners = mutableListOf<IFeatureCoordinatorListener>()
 
   @VisibleForTesting
   internal fun getRegisteredListenersForTesting(): List<IFeatureCoordinatorListener> =
-    lock.withLock { registeredListeners.toList() }
+    lock.withLock {
+      registeredListeners.toList()
+    }
 
   @VisibleForTesting
   internal fun setRegisteredListenersForTesting(listeners: List<IFeatureCoordinatorListener>) {
@@ -995,16 +995,5 @@ constructor(
       CompanionConnector(context, userType = userType).apply {
         this.featureCoordinator = featureCoordinator
       }
-
-    /** A generator of unique IDs for queries. */
-    private class QueryIdGenerator {
-      private val messageId = AtomicInteger(0)
-
-      fun next(): Int {
-        val current = messageId.getAndIncrement()
-        messageId.compareAndSet(Int.MAX_VALUE, 0)
-        return current
-      }
-    }
   }
 }

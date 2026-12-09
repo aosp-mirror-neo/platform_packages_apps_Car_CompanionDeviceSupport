@@ -55,6 +55,7 @@ import com.google.common.util.concurrent.MoreExecutors.directExecutor
 import java.security.InvalidParameterException
 import java.util.UUID
 import kotlin.test.fail
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -774,8 +775,225 @@ class MultiProtocolDeviceControllerTest {
 
       verify(mockStorage).saveChallengeSecret(deviceId.toString(), secret)
       assertThat(deviceController.getConnectedDevice(deviceId)).isNotNull()
+
+      // Verify in-memory driver/associated lists are updated immediately without waiting on callbacks.
+      val connectedDevices = deviceController.connectedDevices
+      assertThat(connectedDevices).hasSize(1)
+      assertThat(connectedDevices.first().deviceId).isEqualTo(deviceId.toString())
+      assertThat(connectedDevices.first().isAssociatedWithDriver).isTrue()
+
       verify(mockAssociationCallback).onAssociationCompleted()
     }
+
+  @Test
+  fun handleSecureChannelMessage_secondDriverDevice_marksIsAssociatedWithDriver() =
+    runBlocking<Unit> {
+      val existingDeviceId = UUID.randomUUID()
+      val existingDriverDevice =
+        AssociatedDevice(
+          existingDeviceId.toString(),
+          /* address= */ "",
+          TEST_DEVICE_NAME,
+          /* isConnectionEnabled= */ false,
+        )
+      mockStorage.stub {
+        onBlocking { getDriverAssociatedDevices() } doReturn listOf(existingDriverDevice)
+        onBlocking { getAllAssociatedDevices() } doReturn listOf(existingDriverDevice)
+      }
+      deviceController.start()
+
+      val newDeviceId = UUID.randomUUID()
+      val testIdentifier = ParcelUuid(UUID.randomUUID())
+      val secret = ByteUtils.randomBytes(CHALLENGE_SECRET_BYTES)
+      val testDeviceMessage =
+        DeviceMessage.createOutgoingMessage(
+          /* recipient= */ null,
+          /* isMessageEncrypted= */ true,
+          OperationType.CLIENT_MESSAGE,
+          ByteUtils.uuidToBytes(newDeviceId) + secret,
+        )
+
+      deviceController.startAssociation(
+        TEST_DEVICE_NAME,
+        mockAssociationCallback,
+        testIdentifier.uuid,
+      )
+      argumentCaptor<IDiscoveryCallback>().apply {
+        verify(testConnectionProtocol)
+          .startAssociationDiscovery(eq(TEST_DEVICE_NAME), eq(testIdentifier), capture())
+        firstValue.onDeviceConnected(UUID.randomUUID().toString())
+      }
+
+      deviceController.handleSecureChannelMessage(
+        testDeviceMessage,
+        deviceController.getConnectedDevice(
+          deviceController.associationPendingDeviceId.get() ?: fail("Null device id.")
+        ) ?: fail("Failed to find the device."),
+      )
+
+      val connectedDevices = deviceController.connectedDevices
+      assertThat(connectedDevices).hasSize(1)
+      assertThat(connectedDevices.first().deviceId).isEqualTo(newDeviceId.toString())
+      assertThat(connectedDevices.first().isAssociatedWithDriver).isTrue()
+    }
+
+  @Test
+  fun handleSecureChannelMessage_waitsForPersistenceBeforeCompletingAssociation() {
+    Dispatchers.setMain(testDispatcher)
+    try {
+      val persistGate = CompletableDeferred<Unit>()
+      val delayedStorage =
+        object :
+          ConnectedDeviceStorage(
+            context,
+            Base64CryptoHelper(),
+            connectedDeviceDatabase.associatedDeviceDao(),
+            directExecutor(),
+          ) {
+          override suspend fun addAssociatedDeviceForDriver(device: AssociatedDevice) {
+            persistGate.await()
+            super.addAssociatedDeviceForDriver(device)
+          }
+        }
+      val controller =
+        MultiProtocolDeviceController(
+          context,
+          TestLifecycleOwner(),
+          protocolDelegate,
+          delayedStorage,
+          mockOobRunner,
+          testAssociationServiceUuid.uuid,
+          enablePassenger = false,
+        )
+
+      val deviceId = UUID.randomUUID()
+      val testIdentifier = ParcelUuid(UUID.randomUUID())
+      val secret = ByteUtils.randomBytes(CHALLENGE_SECRET_BYTES)
+      val testDeviceMessage =
+        DeviceMessage.createOutgoingMessage(
+          /* recipient= */ null,
+          /* isMessageEncrypted= */ true,
+          OperationType.CLIENT_MESSAGE,
+          ByteUtils.uuidToBytes(deviceId) + secret,
+        )
+
+      controller.startAssociation(TEST_DEVICE_NAME, mockAssociationCallback, testIdentifier.uuid)
+      argumentCaptor<IDiscoveryCallback>().apply {
+        verify(testConnectionProtocol)
+          .startAssociationDiscovery(eq(TEST_DEVICE_NAME), eq(testIdentifier), capture())
+        firstValue.onDeviceConnected(UUID.randomUUID().toString())
+      }
+
+      controller.handleSecureChannelMessage(
+        testDeviceMessage,
+        controller.getConnectedDevice(
+          controller.associationPendingDeviceId.get() ?: fail("Null device id.")
+        ) ?: fail("Failed to find the device."),
+      )
+      testDispatcher.scheduler.runCurrent()
+
+      // Persistence is still suspended: completion callback must not fire and pending guard must
+      // still block duplicate association starts.
+      assertThat(controller.associationPendingDeviceId.get()).isNotNull()
+      verify(mockAssociationCallback, never()).onAssociationCompleted()
+
+      controller.startAssociation(TEST_DEVICE_NAME, mockAssociationCallback, testIdentifier.uuid)
+      verify(testConnectionProtocol, times(1)).startAssociationDiscovery(any(), any(), any())
+
+      // Complete storage persistence and drain coroutines.
+      persistGate.complete(Unit)
+      testDispatcher.scheduler.advanceUntilIdle()
+
+      assertThat(controller.associationPendingDeviceId.get()).isNull()
+      assertThat(controller.connectedDevices.map { it.deviceId })
+        .containsExactly(deviceId.toString())
+      verify(mockAssociationCallback).onAssociationCompleted()
+
+      // A follow-up startAssociation() while the newly associated driver device is connected must
+      // also be rejected in driver-only mode so GATT services are not cleared.
+      controller.startAssociation(TEST_DEVICE_NAME, mockAssociationCallback, testIdentifier.uuid)
+      verify(testConnectionProtocol, times(1)).startAssociationDiscovery(any(), any(), any())
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun handleSecureChannelMessage_associationCallbackBinderDead_doesNotThrow() {
+    val deviceId = UUID.randomUUID()
+    val testIdentifier = ParcelUuid(UUID.randomUUID())
+    val secret = ByteUtils.randomBytes(CHALLENGE_SECRET_BYTES)
+    val testDeviceMessage =
+      DeviceMessage.createOutgoingMessage(
+        /* recipient= */ null,
+        /* isMessageEncrypted= */ true,
+        OperationType.CLIENT_MESSAGE,
+        ByteUtils.uuidToBytes(deviceId) + secret,
+      )
+
+    deviceController.startAssociation(
+      TEST_DEVICE_NAME,
+      mockDeadAssociationCallback,
+      testIdentifier.uuid,
+    )
+    argumentCaptor<IDiscoveryCallback>().apply {
+      verify(testConnectionProtocol)
+        .startAssociationDiscovery(eq(TEST_DEVICE_NAME), eq(testIdentifier), capture())
+      firstValue.onDeviceConnected(UUID.randomUUID().toString())
+    }
+
+    deviceController.handleSecureChannelMessage(
+      testDeviceMessage,
+      deviceController.getConnectedDevice(
+        deviceController.associationPendingDeviceId.get() ?: fail("Null device id.")
+      ) ?: fail("Failed to find the device."),
+    )
+
+    assertThat(deviceController.associationPendingDeviceId.get()).isNull()
+    verify(mockDeadAssociationCallback, never()).onAssociationCompleted()
+  }
+
+  @Test
+  fun startAssociation_driverDeviceConnected_passengerEnabled_startsAssociation() {
+    val driverDeviceId = ParcelUuid(UUID.randomUUID())
+    val driverDevice =
+      AssociatedDevice(
+        driverDeviceId.toString(),
+        /* address= */ "",
+        TEST_DEVICE_NAME,
+        /* isConnectionEnabled= */ true,
+      )
+    mockStorage.stub {
+      onBlocking { getDriverAssociatedDevices() } doReturn listOf(driverDevice)
+      onBlocking { getAllAssociatedDevices() } doReturn listOf(driverDevice)
+    }
+    val passengerController =
+      MultiProtocolDeviceController(
+        context,
+        TestLifecycleOwner(),
+        protocolDelegate,
+        mockStorage,
+        mockOobRunner,
+        testAssociationServiceUuid.uuid,
+        enablePassenger = true,
+      )
+    passengerController.start()
+    argumentCaptor<IDiscoveryCallback>().apply {
+      verify(testConnectionProtocol)
+        .startConnectionDiscovery(eq(driverDeviceId), any(), capture())
+      firstValue.onDeviceConnected(UUID.randomUUID().toString())
+    }
+
+    val testIdentifier = ParcelUuid(UUID.randomUUID())
+    passengerController.startAssociation(
+      TEST_DEVICE_NAME,
+      mockAssociationCallback,
+      testIdentifier.uuid,
+    )
+
+    verify(testConnectionProtocol)
+      .startAssociationDiscovery(eq(TEST_DEVICE_NAME), eq(testIdentifier), any())
+  }
 
   @Test
   fun onAssociatedDeviceAdded_issuesDeviceConnectedCallback() =
@@ -799,6 +1017,34 @@ class MultiProtocolDeviceControllerTest {
       }
       verify(mockCallback).onSecureChannelEstablished(any())
       verify(mockStorage).getAllAssociatedDevices()
+    }
+
+  @Test
+  fun onAssociatedDeviceAdded_passengerDevice_reportsIsAssociatedWithDriverFalse() =
+    runBlocking<Unit> {
+      val deviceId = UUID.randomUUID()
+      val passengerDevice =
+        AssociatedDevice(
+          deviceId.toString(),
+          "address",
+          TEST_DEVICE_NAME,
+          /* isConnectionEnabled= */ true,
+        )
+      mockStorage.stub {
+        onBlocking { getPassengerAssociatedDevices() } doReturn listOf(passengerDevice)
+        onBlocking { getAllAssociatedDevices() } doReturn listOf(passengerDevice)
+      }
+
+      argumentCaptor<ConnectedDeviceStorage.AssociatedDeviceCallback>().apply {
+        verify(mockStorage).registerAssociatedDeviceCallback(capture())
+        firstValue.onAssociatedDeviceAdded(passengerDevice)
+      }
+
+      argumentCaptor<ConnectedDevice>().apply {
+        verify(mockCallback).onDeviceConnected(capture())
+        assertThat(firstValue.deviceId).isEqualTo(passengerDevice.id)
+        assertThat(firstValue.isAssociatedWithDriver).isFalse()
+      }
     }
 
   @Test
@@ -977,6 +1223,11 @@ class MultiProtocolDeviceControllerTest {
           .addAssociatedDeviceForUser(eq(AssociatedDevice.UNCLAIMED_USER_ID), capture())
         assertThat(firstValue.id).isEqualTo(deviceId.toString())
       }
+
+      val connectedDevices = deviceController.connectedDevices
+      assertThat(connectedDevices).hasSize(1)
+      assertThat(connectedDevices.first().deviceId).isEqualTo(deviceId.toString())
+      assertThat(connectedDevices.first().isAssociatedWithDriver).isFalse()
     }
 
   @Test

@@ -86,6 +86,27 @@ class CompanionProtocolRegistryTest {
   }
 
   @Test
+  fun onServiceConnected_nullBluetoothManager_skipsBluetoothProtocols() {
+    val nullBluetoothContext = FakeContext(mockPackageManager, hasBluetoothService = false)
+    val nullBluetoothRegistry =
+      CompanionProtocolRegistry(
+        nullBluetoothContext,
+        mockMetaDataProvider,
+        this::initializeProtocols,
+      )
+    val delegate = ProtocolDelegate()
+
+    nullBluetoothContext.boundService?.onServiceConnected(
+      ComponentName("test.path", "test.path"),
+      delegate.asBinder(),
+    )
+
+    assertThat(delegate.protocols).isEmpty()
+    assertThat(delegate.oobProtocols).isEmpty()
+    assertThat(nullBluetoothRegistry.initializedProtocols).isEmpty()
+  }
+
+  @Test
   fun onServiceDisconnected_rebindToCompanionPlatform() {
     context.boundService?.onServiceDisconnected(ComponentName("test.path", "test.path"))
     assertThat(context.bindAttempts).isEqualTo(2)
@@ -158,8 +179,10 @@ class CompanionProtocolRegistryTest {
   }
 }
 
-private open class FakeContext(val mockPackageManager: PackageManager) :
-  ContextWrapper(ApplicationProvider.getApplicationContext()) {
+private open class FakeContext(
+  val mockPackageManager: PackageManager,
+  private val hasBluetoothService: Boolean = true,
+) : ContextWrapper(ApplicationProvider.getApplicationContext()) {
 
   var bindAttempts = 0
   var boundService: ServiceConnection? = null
@@ -167,6 +190,13 @@ private open class FakeContext(val mockPackageManager: PackageManager) :
   var receiver: BroadcastReceiver? = null
 
   override fun getPackageManager(): PackageManager = mockPackageManager
+
+  override fun getSystemService(name: String): Any? =
+    if (name == Context.BLUETOOTH_SERVICE && !hasBluetoothService) {
+      null
+    } else {
+      super.getSystemService(name)
+    }
 
   override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
     assertThat(service?.action).isEqualTo(ACTION_BIND_PROTOCOL)

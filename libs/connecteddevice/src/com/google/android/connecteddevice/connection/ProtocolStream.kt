@@ -15,6 +15,7 @@
  */
 package com.google.android.connecteddevice.connection
 
+import androidx.annotation.VisibleForTesting
 import com.google.android.companionprotos.DeviceMessageProto
 import com.google.android.companionprotos.OperationProto.OperationType
 import com.google.android.companionprotos.PacketProto.Packet
@@ -39,7 +40,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Data stream for a specified [device]. */
-open class ProtocolStream(private val device: ProtocolDevice) {
+open class ProtocolStream
+@VisibleForTesting
+internal constructor(
+  private val device: ProtocolDevice,
+  private val maxPendingMessages: Int = DEFAULT_MAX_PENDING_MESSAGES,
+  private val maxPendingMessageBytes: Int = DEFAULT_MAX_PENDING_MESSAGE_BYTES,
+) {
+  constructor(device: ProtocolDevice) :
+    this(device, DEFAULT_MAX_PENDING_MESSAGES, DEFAULT_MAX_PENDING_MESSAGE_BYTES)
+
   /** Listener which will be notified when there is new [DeviceMessage] received. */
   var messageReceivedListener: MessageReceivedListener? = null
 
@@ -50,11 +60,8 @@ open class ProtocolStream(private val device: ProtocolDevice) {
   var protocolDisconnectListener: ProtocolDisconnectListener? = null
 
   private val packetQueue = ArrayDeque<Packet>()
-  // messageId  -> accumulated bytes
-  private val pendingData: MutableMap<Int, ByteArrayOutputStream> = HashMap()
-
-  // messageId -> nextExpectedPacketNumber
-  private val pendingPacketNumber: MutableMap<Int, Int> = HashMap()
+  // messageId -> in-flight message reassembly state
+  private val pendingMessages: MutableMap<Int, PendingMessage> = HashMap()
   private val messageIdGenerator = MessageIdGenerator()
   private val isSendingInProgress = AtomicBoolean(false)
   private val isConnected = AtomicBoolean(true)
@@ -62,6 +69,12 @@ open class ProtocolStream(private val device: ProtocolDevice) {
   private var maxWriteSize: Int
 
   init {
+    require(maxPendingMessages >= 1) {
+      "maxPendingMessages must be at least 1, was $maxPendingMessages"
+    }
+    require(maxPendingMessageBytes >= 1) {
+      "maxPendingMessageBytes must be at least 1, was $maxPendingMessageBytes"
+    }
     logd(TAG, "Creating new ProtocolStream for protocol device ${device.protocolId}.")
     device.protocol.registerDataReceivedListener(
       device.protocolId,
@@ -183,55 +196,162 @@ open class ProtocolStream(private val device: ProtocolDevice) {
   }
 
   private fun processPacket(packet: Packet) {
-    if (!isExpectedPacketNumber(packet)) {
+    if (!hasValidBounds(packet)) {
       return
     }
-    val messageId = packet.messageId
-    val currentPayloadStream = pendingData.getOrPut(messageId) { ByteArrayOutputStream() }
-    val payload = packet.payload.toByteArray()
-    try {
-      currentPayloadStream.write(payload)
-    } catch (e: IOException) {
-      loge(TAG, "Error writing packet to stream. Disconnecting.", e)
-      device.protocol.disconnectDevice(device.protocolId)
+
+    val existingMessage = pendingMessages[packet.messageId]
+    if (existingMessage != null) {
+      processPendingPacket(packet, existingMessage)
       return
     }
-    logd(
+
+    processNewPacket(packet)
+  }
+
+  private fun hasValidBounds(packet: Packet): Boolean {
+    if (packet.totalPackets >= 1 && packet.packetNumber in 1..packet.totalPackets) {
+      return true
+    }
+    loge(
       TAG,
-      "Parsed packet ${packet.packetNumber} of ${packet.totalPackets} for message $messageId. " +
-        "Writing ${payload.size}.",
+      "Received packet with invalid bounds (${packet.packetNumber}/${packet.totalPackets}) " +
+        "for message ${packet.messageId}. Dropping packet.",
     )
-    if (packet.packetNumber == 1) {
-      onMessageStarted(messageId)
+    return false
+  }
+
+  private fun processPendingPacket(packet: Packet, pendingMessage: PendingMessage) {
+    if (!shouldProcessPacket(packet, pendingMessage)) {
+      return
     }
+    if (
+      exceedsMaxMessageBytes(
+        packet.messageId,
+        pendingMessage.messageStream.size(),
+        packet.payload.size(),
+      )
+    ) {
+      pendingMessages.remove(packet.messageId)
+      return
+    }
+    if (!appendPayload(pendingMessage.messageStream, packet.payload)) {
+      return
+    }
+    pendingMessage.lastPacketNumber = packet.packetNumber
+    logParsedPacket(packet)
     if (packet.packetNumber != packet.totalPackets) {
       return
     }
-
-    pendingData.remove(messageId)
-    receiveMessage(messageId, currentPayloadStream.toByteArray())
+    pendingMessages.remove(packet.messageId)
+    receiveMessage(packet.messageId, pendingMessage.messageStream.toByteArray())
   }
 
-  private fun isExpectedPacketNumber(packet: Packet): Boolean {
+  private fun processNewPacket(packet: Packet) {
     val messageId = packet.messageId
-    val packetNumber = packet.packetNumber
-    val expectedPacket = pendingPacketNumber.getOrDefault(messageId, 1)
-
-    if (packetNumber == expectedPacket - 1) {
+    if (packet.packetNumber != 1) {
       logw(
         TAG,
-        "Received duplicate packet ${packet.packetNumber} for message $messageId. Ignoring.",
+        "Received packet ${packet.packetNumber}/${packet.totalPackets} for unknown message " +
+          "$messageId. Ignoring.",
+      )
+      return
+    }
+
+    if (packet.totalPackets == 1) {
+      if (exceedsMaxMessageBytes(messageId, currentBytes = 0, packet.payload.size())) {
+        return
+      }
+      logParsedPacket(packet)
+      onMessageStarted(messageId)
+      receiveMessage(messageId, packet.payload.toByteArray())
+      return
+    }
+
+    if (pendingMessages.size >= maxPendingMessages) {
+      loge(
+        TAG,
+        "Received packet for new message $messageId but $maxPendingMessages messages are " +
+          "already pending reassembly. Dropping message.",
+      )
+      return
+    }
+
+    if (exceedsMaxMessageBytes(messageId, currentBytes = 0, packet.payload.size())) {
+      return
+    }
+
+    val messageStream = ByteArrayOutputStream(packet.payload.size())
+    if (!appendPayload(messageStream, packet.payload)) {
+      return
+    }
+    pendingMessages[messageId] =
+      PendingMessage(messageStream, lastPacketNumber = 1, totalPackets = packet.totalPackets)
+    logParsedPacket(packet)
+    onMessageStarted(messageId)
+  }
+
+  private fun exceedsMaxMessageBytes(
+    messageId: Int,
+    currentBytes: Int,
+    incomingBytes: Int,
+  ): Boolean {
+    if (currentBytes.toLong() + incomingBytes <= maxPendingMessageBytes) {
+      return false
+    }
+    loge(
+      TAG,
+      "Message $messageId exceeded max pending size ($maxPendingMessageBytes bytes). " +
+        "Dropping message.",
+    )
+    return true
+  }
+
+  private fun logParsedPacket(packet: Packet) {
+    logd(
+      TAG,
+      "Parsed packet ${packet.packetNumber} of ${packet.totalPackets} for message " +
+        "${packet.messageId}. Writing ${packet.payload.size()}.",
+    )
+  }
+
+  private fun appendPayload(messageStream: ByteArrayOutputStream, payload: ByteString): Boolean {
+    try {
+      payload.writeTo(messageStream)
+      return true
+    } catch (e: IOException) {
+      loge(TAG, "Error writing packet to stream. Disconnecting.", e)
+      device.protocol.disconnectDevice(device.protocolId)
+      return false
+    }
+  }
+
+  private fun shouldProcessPacket(packet: Packet, pendingMessage: PendingMessage): Boolean {
+    val messageId = packet.messageId
+    val packetNumber = packet.packetNumber
+    if (packetNumber == pendingMessage.lastPacketNumber) {
+      logw(
+        TAG,
+        "Received duplicate packet $packetNumber for message $messageId. Ignoring.",
       )
       return false
     }
 
-    if (packetNumber != expectedPacket) {
+    if (packetNumber != pendingMessage.lastPacketNumber + 1) {
       loge(TAG, "Received unexpected packet $packetNumber for message $messageId. Disconnecting.")
       device.protocol.disconnectDevice(device.protocolId)
       return false
     }
 
-    pendingPacketNumber[messageId] = packetNumber + 1
+    if (packet.totalPackets != pendingMessage.totalPackets) {
+      loge(
+        TAG,
+        "Received packet $packetNumber with totalPackets ${packet.totalPackets} for " +
+          "message $messageId, expected ${pendingMessage.totalPackets}. Dropping.",
+      )
+      return false
+    }
+
     return true
   }
 
@@ -284,9 +404,29 @@ open class ProtocolStream(private val device: ProtocolDevice) {
     fun onProtocolDisconnected()
   }
 
+  private data class PendingMessage(
+    val messageStream: ByteArrayOutputStream,
+    var lastPacketNumber: Int,
+    val totalPackets: Int,
+  )
+
   companion object {
     private const val TAG = "ProtocolStream"
+    private const val DEFAULT_MAX_PENDING_MESSAGES = 8
 
+    /**
+     * Default per-message reassembly byte cap (10 MiB), matching the upper bound for large
+     * companion payloads in [MultiProtocolSecureChannel].
+     */
+    private const val DEFAULT_MAX_PENDING_MESSAGE_BYTES = 10 * 1024 * 1024
+
+    /**
+     * Converts this [DeviceMessage] to a [DeviceMessageProto.Message].
+     *
+     * Note: Once encryption is established, incoming non-encrypted messages will be dropped, so
+     * [DeviceMessage.isMessageEncrypted] should be `true` for outgoing messages after encryption is
+     * established.
+     */
     fun DeviceMessage.toDeviceMessageProto(): DeviceMessageProto.Message {
       val builder =
         DeviceMessageProto.Message.newBuilder()

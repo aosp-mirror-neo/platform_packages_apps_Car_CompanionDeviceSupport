@@ -209,6 +209,20 @@ public final class AssociatedDeviceViewModelTest {
   }
 
   @Test
+  public void startAssociation_associationCompleted_ignored() throws RemoteException {
+    viewModel.startAssociation();
+    captureAssociationCallback();
+    StartAssociationResponse response =
+        new StartAssociationResponse(TEST_OOB_DATA, new byte[0], TEST_CAR_NAME);
+    associationCallback.onAssociationStartSuccess(response);
+    associationCallback.onAssociationCompleted();
+
+    viewModel.startAssociation();
+
+    verify(fakeConnector, times(1)).startAssociation(any());
+  }
+
+  @Test
   public void onConnected_isServiceConnectedDeferredUntilDevicesRetrieved() throws RemoteException {
     AtomicReference<IOnAssociatedDevicesRetrievedListener> listenerRef = new AtomicReference<>();
     FakeConnector customConnector =
@@ -457,7 +471,9 @@ public final class AssociatedDeviceViewModelTest {
         new AssociatedDeviceDetails(testAssociatedDevice, ConnectionState.DETECTED);
 
     viewModel.getAssociatedDevicesDetails().observeForever(mockDeviceDetailsObserver);
-    assertThat(viewModel.getAssociatedDevicesDetails().getValue()).containsExactly(expectedDetails);
+    List<AssociatedDeviceDetails> details = viewModel.getAssociatedDevicesDetails().getValue();
+    assertThat(details).containsExactly(expectedDetails);
+    assertThat(details.get(0).getConnectionState()).isEqualTo(ConnectionState.DETECTED);
   }
 
   @Test
@@ -472,22 +488,69 @@ public final class AssociatedDeviceViewModelTest {
     AssociatedDeviceDetails expectedDetails =
         new AssociatedDeviceDetails(testAssociatedDevice, ConnectionState.CONNECTED);
     viewModel.getAssociatedDevicesDetails().observeForever(mockDeviceDetailsObserver);
-    assertThat(viewModel.getAssociatedDevicesDetails().getValue()).containsExactly(expectedDetails);
+    List<AssociatedDeviceDetails> details = viewModel.getAssociatedDevicesDetails().getValue();
+    assertThat(details).containsExactly(expectedDetails);
+    assertThat(details.get(0).getConnectionState()).isEqualTo(ConnectionState.CONNECTED);
+  }
+
+  @Test
+  public void onDeviceConnected_unassociatedDevice_doesNotEmitEmptyList() {
+    viewModel.getAssociatedDevicesDetails().observeForever(mockDeviceDetailsObserver);
+
+    fakeConnector.getCallback().onDeviceConnected(createDetectedDevice());
+
+    // Only the initial empty list emission on subscription should occur.
+    verify(mockDeviceDetailsObserver, times(1)).onChanged(ImmutableList.of());
+  }
+
+  @Test
+  public void onSecureChannelEstablished_unassociatedDevice_doesNotEmitEmptyList() {
+    viewModel.getAssociatedDevicesDetails().observeForever(mockDeviceDetailsObserver);
+
+    fakeConnector.getCallback().onSecureChannelEstablished(createConnectedDevice());
+
+    // Only the initial empty list emission on subscription should occur.
+    verify(mockDeviceDetailsObserver, times(1)).onChanged(ImmutableList.of());
+  }
+
+  @Test
+  public void onDeviceConnected_differentUnassociatedDevice_doesNotEmitUpdate() {
+    AssociatedDevice testAssociatedDevice = createAssociatedDevice(/* isConnectionEnabled= */ true);
+    fakeConnector.addAssociatedDevice(testAssociatedDevice);
+    viewModel.getAssociatedDevicesDetails().observeForever(mockDeviceDetailsObserver);
+    ConnectedDevice otherDevice =
+        new ConnectedDevice(
+            "other_device_id",
+            TEST_ASSOCIATED_DEVICE_NAME_2,
+            /* belongsToDriver= */ true,
+            /* hasSecureChannel= */ false);
+
+    fakeConnector.getCallback().onDeviceConnected(otherDevice);
+
+    // Only the initial associated-device emission upon subscription should occur.
+    verify(mockDeviceDetailsObserver, times(1)).onChanged(any());
   }
 
   @Test
   public void onDeviceDisconnected_updatesConnectionStatusToNotDetected() {
     AssociatedDevice testAssociatedDevice = createAssociatedDevice(/* isConnectionEnabled= */ true);
-    fakeConnector.addAssociatedDevice(testAssociatedDevice);
     ConnectedDevice testConnectedDevice = createConnectedDevice();
+    when(fakeConnector.getConnectedDevices()).thenReturn(ImmutableList.of(testConnectedDevice));
+    fakeConnector.addAssociatedDevice(testAssociatedDevice);
 
+    assertThat(viewModel.getAssociatedDevicesDetails().getValue().get(0).getConnectionState())
+        .isEqualTo(ConnectionState.CONNECTED);
+
+    when(fakeConnector.getConnectedDevices()).thenReturn(ImmutableList.of());
     fakeConnector.getCallback().onDeviceDisconnected(testConnectedDevice);
 
     AssociatedDeviceDetails expectedDetails =
         new AssociatedDeviceDetails(testAssociatedDevice, ConnectionState.NOT_DETECTED);
 
     viewModel.getAssociatedDevicesDetails().observeForever(mockDeviceDetailsObserver);
-    assertThat(viewModel.getAssociatedDevicesDetails().getValue()).containsExactly(expectedDetails);
+    List<AssociatedDeviceDetails> details = viewModel.getAssociatedDevicesDetails().getValue();
+    assertThat(details).containsExactly(expectedDetails);
+    assertThat(details.get(0).getConnectionState()).isEqualTo(ConnectionState.NOT_DETECTED);
   }
 
   @Test
